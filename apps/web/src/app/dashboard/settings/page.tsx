@@ -203,12 +203,16 @@ export default function SettingsPage() {
       if (Capacitor.isNativePlatform() && user) {
         const LuminaBridge = registerPlugin<any>('LuminaBridge');
         
-        const { getApiBaseUrl } = await import('@/lib/apiBase');
+        const getResolvedUrl = () => {
+          if (cleanUrl) return cleanUrl;
+          if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+          return 'https://lumina-expense-tracker-85ym.vercel.app/api';
+        };
 
         await LuminaBridge.saveUserSession({
           token: user.token,
           email: user.email,
-          apiUrl: cleanUrl || getApiBaseUrl()
+          apiUrl: getResolvedUrl()
         });
       }
 

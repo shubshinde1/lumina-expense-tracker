@@ -52,12 +52,15 @@ export const useAuthStore = create<AuthState>((set) => ({
         if (Capacitor.isNativePlatform() && user) {
           const LuminaBridge = registerPlugin<any>('LuminaBridge');
           
-          const { getApiBaseUrl } = await import('../lib/apiBase');
-
+          const getBaseURL = () => {
+            if (process.env.NEXT_PUBLIC_API_URL) return process.env.NEXT_PUBLIC_API_URL;
+            return 'https://lumina-expense-tracker-85ym.vercel.app/api';
+          };
+          
           await LuminaBridge.saveUserSession({
             token: user.token,
             email: user.email,
-            apiUrl: getApiBaseUrl()
+            apiUrl: getBaseURL()
           });
           console.log("✅ Synchronized auth session to native storage");
         }

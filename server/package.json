@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "nodemon src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js",
-    "check:sms": "ts-node src/utils/smsRules.check.ts"
+    "start": "node dist/index.js"
   },
   "keywords": [],
   "author": "",

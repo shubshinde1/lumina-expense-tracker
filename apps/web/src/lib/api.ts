@@ -1,7 +1,25 @@
 import axios from 'axios';
-import { getApiBaseUrl } from './apiBase';
 
-const getBaseURL = () => getApiBaseUrl();
+const getBaseURL = () => {
+  if (typeof window !== 'undefined') {
+    const customUrl = localStorage.getItem('custom_api_url');
+    if (customUrl) {
+      return customUrl;
+    }
+  }
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL;
+  }
+  if (typeof window !== 'undefined') {
+    // In Capacitor (Android/iOS APKs), origin is capacitor://localhost or http://localhost (no port)
+    const isCapacitor = window.location.origin.startsWith('capacitor://') ||
+      (window.location.hostname === 'localhost' && !window.location.port);
+    if (isCapacitor) {
+      return 'https://lumina-expense-tracker-85ym.vercel.app/api';
+    }
+  }
+  return 'http://localhost:5001/api';
+};
 
 const api = axios.create({
   baseURL: getBaseURL(),
@@ -19,9 +37,7 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    const requestUrl = String(error.config?.url || "");
-    const isAuthAttempt = requestUrl.includes("/auth/login") || requestUrl.includes("/auth/register") || requestUrl.includes("/auth/reset");
-    if (error.response && error.response.status === 401 && !isAuthAttempt) {
+    if (error.response && error.response.status === 401) {
       if (typeof window !== 'undefined') {
         localStorage.removeItem('lumina_user');
         window.location.href = '/';

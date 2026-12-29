@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { getAdminApiBaseUrl } from "@/lib/api";
 
 export default function DiagnosticsPage() {
   const [email, setEmail] = useState("");
@@ -15,7 +16,7 @@ export default function DiagnosticsPage() {
     setStatus(null);
 
     try {
-      const res = await fetch("https://lumina-expense-tracker-85ym.vercel.app/api/auth/login", {
+      const res = await fetch(`${getAdminApiBaseUrl()}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),

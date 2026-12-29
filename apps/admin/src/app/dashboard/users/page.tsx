@@ -85,6 +85,7 @@ export default function UsersPage() {
                   <th className="px-5 py-3 font-semibold">Name</th>
                   <th className="px-5 py-3 font-semibold">Email</th>
                   <th className="px-5 py-3 font-semibold text-center">Role</th>
+                  <th className="px-5 py-3 font-semibold text-center">Plan / Status</th>
                   <th className="px-5 py-3 font-semibold text-center">Transactions</th>
                   <th className="px-5 py-3 font-semibold text-right">Actions</th>
                 </tr>
@@ -110,11 +111,24 @@ export default function UsersPage() {
                       </span>
                     </td>
                     <td className="px-5 py-2.5 text-center">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <span className={`px-2 py-0.5 text-[9px] font-bold rounded-lg uppercase tracking-wider ${u.plan === "premium" ? "bg-amber-500/10 text-amber-400" : "bg-zinc-700/40 text-zinc-400"}`}>
+                          {u.plan || "free"}
+                        </span>
+                        {u.isSuspended && (
+                          <span className="px-2 py-0.5 text-[9px] font-bold rounded-lg uppercase tracking-wider bg-red-500/15 text-red-400">
+                            Suspended
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-5 py-2.5 text-center">
                       <span className="text-xs font-bold text-zinc-300 bg-[#2c2c2f] px-3 py-1 rounded-lg border border-[#48474a]">
                           {u.transactionCount || 0}
                       </span>
                     </td>
-                    <td className="px-5 py-2.5 text-right flex justify-end gap-2 items-center">
+                    <td className="px-5 py-2.5 text-right">
+                      <div className="flex justify-end gap-2 items-center">
                       <Link 
                         href={`/dashboard/users/${u._id}`}
                         className="px-3 h-8.5 rounded-lg bg-[#6bfe9c]/10 hover:bg-[#6bfe9c]/20 text-[#6bfe9c] flex items-center justify-center transition-all text-[11px] font-bold uppercase tracking-tight"
@@ -135,6 +149,7 @@ export default function UsersPage() {
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}

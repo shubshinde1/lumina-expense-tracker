@@ -1,11 +1,14 @@
-import { create } from 'zustand';
+import { create } from "zustand";
+import { safeJsonParse, isCapacitorNative } from "@/lib/entityUtils";
+import { clearLegacyOfflineCaches } from "@/lib/offline";
 
-interface User {
+export interface User {
   _id: string;
   name: string;
   email: string;
   plan: string;
   role: string;
+  timezone?: string;
   settings?: {
     autoOpenKeyboard: boolean;
     smsParserActive?: boolean;
@@ -16,75 +19,73 @@ interface User {
 interface AuthState {
   user: User | null;
   setUser: (user: User) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const getCachedUser = (): User | null => {
-  if (typeof window !== 'undefined') {
-    const cached = localStorage.getItem('lumina_user');
-    if (cached) {
-      try {
-        const u = JSON.parse(cached);
-        import('../lib/db').then(({ luminaDB }) => {
-          luminaDB.updateSecretSalt(u.email);
-        });
-        return u;
-      } catch (e) {}
-    }
+  if (typeof window === "undefined") return null;
+  const cached = safeJsonParse<User | null>(localStorage.getItem("lumina_user"), null);
+  if (cached?._id && cached?.token) {
+    import("../lib/db").then(({ luminaDB }) => {
+      luminaDB.ensureUserScope(cached._id).catch(() => {});
+    });
+    return cached;
   }
   return null;
 };
 
+async function syncNativeSession(user: User | null) {
+  try {
+    if (!isCapacitorNative()) return;
+    const { registerPlugin } = await import("@capacitor/core");
+    const LuminaBridge = registerPlugin<any>("LuminaBridge");
+    if (user) {
+      const { getApiBaseUrl } = await import("../lib/apiBase");
+      await LuminaBridge.saveUserSession({
+        token: user.token,
+        email: user.email,
+        apiUrl: getApiBaseUrl(),
+        smsParserActive: user.settings?.smsParserActive !== false,
+      });
+    } else {
+      await LuminaBridge.clearUserSession();
+    }
+  } catch (err) {
+    console.warn("Native session sync skipped:", err);
+  }
+}
+
 export const useAuthStore = create<AuthState>((set) => ({
   user: getCachedUser(),
   setUser: (user) => {
-    localStorage.setItem('lumina_user', JSON.stringify(user));
-    
-    // Sync salt to local db client for IndexedDB encryption
-    import('../lib/db').then(({ luminaDB }) => {
-      luminaDB.updateSecretSalt(user.email);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("lumina_user", JSON.stringify(user));
+      clearLegacyOfflineCaches();
+    }
+    import("../lib/db").then(({ luminaDB }) => {
+      luminaDB.ensureUserScope(user._id).catch(() => {});
     });
-    
-    // Sync session to native Android SharedPreferences
-    (async () => {
-      try {
-        const { Capacitor, registerPlugin } = await import("@capacitor/core");
-        if (Capacitor.isNativePlatform() && user) {
-          const LuminaBridge = registerPlugin<any>('LuminaBridge');
-          
-          const { getApiBaseUrl } = await import('../lib/apiBase');
-
-          await LuminaBridge.saveUserSession({
-            token: user.token,
-            email: user.email,
-            apiUrl: getApiBaseUrl()
-          });
-          console.log("✅ Synchronized auth session to native storage");
-        }
-      } catch (err) {
-        console.warn("⚠️ Failed to sync session to native:", err);
-      }
-    })();
-
+    syncNativeSession(user);
     set({ user });
   },
-  logout: () => {
-    localStorage.removeItem('lumina_user');
-    
-    // Clear session from native Android SharedPreferences
-    (async () => {
-      try {
-        const { Capacitor, registerPlugin } = await import("@capacitor/core");
-        if (Capacitor.isNativePlatform()) {
-          const LuminaBridge = registerPlugin<any>('LuminaBridge');
-          await LuminaBridge.clearUserSession();
-          console.log("🧹 Cleared native auth session");
-        }
-      } catch (err) {
-        console.warn("⚠️ Failed to clear native session:", err);
-      }
-    })();
+  logout: async () => {
+    // Best-effort server session revocation before clearing local token
+    try {
+      const { default: api } = await import("../lib/api");
+      await api.post("/auth/logout");
+    } catch {}
 
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("lumina_user");
+    }
+    clearLegacyOfflineCaches();
+
+    try {
+      const { luminaDB } = await import("../lib/db");
+      await luminaDB.clearAll();
+    } catch {}
+
+    await syncNativeSession(null);
     set({ user: null });
   },
 }));

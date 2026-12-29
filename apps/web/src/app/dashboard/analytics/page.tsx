@@ -3,7 +3,8 @@
 import { useLiveTransactions, useLiveTable } from "@/hooks/useLocalDB";
 import { Loader2, PieChart as PieChartIcon, TrendingUp, TrendingDown, Calendar, Wallet, MapPin, Target, ChevronDown } from "lucide-react";
 import { useState, useEffect } from "react";
-import { formatDateIST, IST_TIMEZONE } from "@/lib/dateUtils";
+import { formatDateIST, getDateKeyIST, matchesTimeFilterIST } from "@/lib/dateUtils";
+import { getEntityId } from "@/lib/entityUtils";
 import { 
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, 
@@ -33,11 +34,11 @@ export default function AnalyticsPage() {
     const catRef = tx.category;
     let matchedCategory = null;
     if (typeof catRef === 'string') {
-      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef);
+      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef || c._id === catRef);
     } else if (typeof catRef === 'object' && catRef !== null) {
       matchedCategory = {
-        id: catRef._id || catRef.id,
-        server_id: catRef._id || catRef.id,
+        id: getEntityId(catRef),
+        server_id: getEntityId(catRef),
         name: catRef.name,
         icon: catRef.icon,
         color: catRef.color,
@@ -64,51 +65,13 @@ export default function AnalyticsPage() {
     return formatDateIST(dateStr, { day: 'numeric', month: 'short' });
   };
 
-  // Time Filtering in IST
-  const filterByTime = (tx: any) => {
-    if (timeFilter === 'all') return true;
-    
-    // Get transaction date in IST midnight for comparison
-    const txDate = new Date(tx.date);
-    const txISTString = txDate.toLocaleDateString('en-CA', { timeZone: IST_TIMEZONE });
-    const txISTDate = new Date(txISTString);
-    
-    if (timeFilter === 'exact_date') {
-       const selISTString = selectedDate.toLocaleDateString('en-CA', { timeZone: IST_TIMEZONE });
-       return txISTString === selISTString;
-    }
-
-    const nowISTString = new Date().toLocaleDateString('en-CA', { timeZone: IST_TIMEZONE });
-    const nowISTDate = new Date(nowISTString);
-    
-    if (timeFilter === 'week') {
-      const weekAgo = new Date(nowISTDate);
-      weekAgo.setDate(weekAgo.getDate() - 7);
-      return txISTDate >= weekAgo;
-    }
-    if (timeFilter === 'month') {
-       const currentMonth = nowISTDate.getMonth();
-       const currentYear = nowISTDate.getFullYear();
-       return txISTDate.getMonth() === currentMonth && txISTDate.getFullYear() === currentYear;
-    }
-    if (timeFilter === 'quarter') {
-      const quarterAgo = new Date(nowISTDate);
-      quarterAgo.setMonth(quarterAgo.getMonth() - 3);
-      return txISTDate >= quarterAgo;
-    }
-    if (timeFilter === 'year') {
-      return txISTDate.getFullYear() === nowISTDate.getFullYear();
-    }
-    if (timeFilter === 'custom') {
-      if (!customStart || !customEnd) return true;
-      const start = new Date(customStart);
-      const end = new Date(customEnd);
-      return txISTDate >= start && txISTDate <= end;
-    }
-    return true;
-  }
+  // Time Filtering in IST (shared helper ensures exact parity with History page)
+  const filterByTime = (tx: any) =>
+    matchesTimeFilterIST(tx.date, timeFilter, { selectedDate, customStart, customEnd });
 
   const filteredData = (transactions || []).filter(filterByTime);
+  const distinctYears = new Set(filteredData.map((tx: any) => getDateKeyIST(tx.date).slice(0, 4)));
+  const showYearInLabel = distinctYears.size > 1;
   
   // Computations
   let totalIncome = 0;
@@ -120,19 +83,22 @@ export default function AnalyticsPage() {
 
   filteredData.forEach((tx: any) => {
     const amt = tx.amount;
-    const dateLabel = formatDateForGroup(tx.date);
-    const dateMs = new Date(tx.date).getTime();
+    const dateKey = getDateKeyIST(tx.date);
+    const dateLabel = showYearInLabel
+      ? formatDateIST(tx.date, { day: 'numeric', month: 'short', year: '2-digit' })
+      : formatDateForGroup(tx.date);
+    const dateMs = new Date(`${dateKey}T00:00:00+05:30`).getTime();
 
-    if (!timelineDataMap[dateLabel]) {
-      timelineDataMap[dateLabel] = { name: dateLabel, income: 0, expense: 0, dateMs };
+    if (!timelineDataMap[dateKey]) {
+      timelineDataMap[dateKey] = { name: dateLabel, income: 0, expense: 0, dateMs };
     }
 
     if (tx.type === 'income') {
       totalIncome += amt;
-      timelineDataMap[dateLabel].income += amt;
+      timelineDataMap[dateKey].income += amt;
     } else {
       totalExpense += amt;
-      timelineDataMap[dateLabel].expense += amt;
+      timelineDataMap[dateKey].expense += amt;
       
       // Category aggregation
       const catName = tx.category?.name || 'Other';
@@ -144,7 +110,7 @@ export default function AnalyticsPage() {
 
       // Subcategory aggregation
       const subCatId = tx.subcategory;
-      const subCat = (tx.category?.subcategories || []).find((s: any) => s._id === subCatId);
+      const subCat = (tx.category?.subcategories || []).find((s: any) => getEntityId(s) === subCatId);
       const subCatName = subCat ? subCat.name : 'Uncategorized';
       categoryExpenses[catName].subcategories[subCatName] = (categoryExpenses[catName].subcategories[subCatName] || 0) + amt;
 

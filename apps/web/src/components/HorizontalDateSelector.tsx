@@ -15,10 +15,12 @@ export default function HorizontalDateSelector({
 }: HorizontalDateSelectorProps) {
   const [currentMonth, setCurrentMonth] = useState(getStartOfMonthIST(selectedDate));
 
-  // Generate past 24 months for nice scrolling
-  const pastMonths = Array.from({length: 24}, (_, i) => {
-    const d = new Date();
-    d.setMonth(d.getMonth() - i);
+  // Generate past 24 months for nice scrolling (anchor mid-month to avoid day 29-31 overflow, e.g. Feb -> Mar)
+  const now = new Date();
+  const baseYear = now.getFullYear();
+  const baseMonth = now.getMonth();
+  const pastMonths = Array.from({ length: 24 }, (_, i) => {
+    const d = new Date(baseYear, baseMonth - i, 15);
     return getStartOfMonthIST(d);
   });
   
@@ -103,7 +105,7 @@ export default function HorizontalDateSelector({
                   return (
                     <button 
                       id={mId}
-                      key={m.getMonth()}
+                      key={mId}
                       onClick={() => setCurrentMonth(m)}
                       className={`text-[12px] uppercase tracking-wider transition-all shrink-0 ${isSelected ? 'text-primary font-bold' : 'text-muted-foreground font-semibold hover:text-foreground'}`}
                     >

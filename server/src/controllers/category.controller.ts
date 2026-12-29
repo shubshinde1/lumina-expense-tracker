@@ -1,97 +1,56 @@
 import { Response } from "express";
 import { AuthRequest } from "../middleware/auth.middleware";
-import { Category } from "../models/Category";
-import { Transaction } from "../models/Transaction";
+import { asyncHandler } from "../middleware/error.middleware";
+import * as categoryService from "../services/category.service";
 
-export const getCategories = async (req: AuthRequest, res: Response) => {
-  try {
-    const { updatedSince } = req.query;
-    const query: any = {
-      $or: [{ user: req.user._id }, { isGlobal: true }]
-    };
+export const getCategories = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const categories = await categoryService.getCategories(req.user._id.toString(), req.query.updatedSince);
+  res.status(200).json(categories);
+});
 
-    if (updatedSince) {
-      query.updatedAt = { $gt: new Date(parseInt(updatedSince as string) || 0) };
-    } else {
-      query.deleted = { $ne: true };
-    }
+export const createCategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const category = await categoryService.createCategory(req.user._id.toString(), req.body || {});
+  res.status(201).json(category);
+});
 
-    const categories = await Category.find(query);
-    res.json(categories);
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-};
+export const updateCategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const category = await categoryService.updateCategory(
+    req.user._id.toString(),
+    String(req.params.id),
+    req.body || {}
+  );
+  res.status(200).json(category);
+});
 
-export const createCategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const { name, icon, color, type } = req.body;
-    const category = await Category.create({ name, icon, color, type, user: req.user._id });
-    res.status(201).json(category);
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-};
+export const deleteCategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const result = await categoryService.deleteCategory(req.user._id.toString(), String(req.params.id));
+  res.status(200).json(result);
+});
 
-export const updateCategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const category = await Category.findOneAndUpdate(
-      { _id: req.params.id, user: req.user._id },
-      { $set: req.body }, { new: true }
-    );
-    res.json(category);
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-};
+export const addSubcategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const category = await categoryService.addSubcategory(
+    req.user._id.toString(),
+    String(req.params.id),
+    req.body?.name
+  );
+  res.status(201).json(category);
+});
 
-export const deleteCategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const txCount = await Transaction.countDocuments({ category: req.params.id, deleted: { $ne: true } });
-    if (txCount > 0) {
-      return res.status(400).json({ message: `Cannot delete: This category is consumed by ${txCount} transaction record(s).` });
-    }
-    const category = await Category.findOneAndUpdate(
-      { _id: req.params.id, user: req.user._id },
-      { deleted: true },
-      { new: true }
-    );
-    if (!category) return res.status(404).json({ message: "Category not found" });
-    res.json({ message: "Category deleted" });
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-};
+export const updateSubcategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const category = await categoryService.updateSubcategory(
+    req.user._id.toString(),
+    String(req.params.categoryId),
+    String(req.params.subId),
+    req.body?.name
+  );
+  res.status(200).json(category);
+});
 
-// Subcategories
-export const addSubcategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const category = await Category.findOne({ _id: req.params.id, user: req.user._id });
-    if(!category) return res.status(404).json({ message: "Category not found" });
-    category.subcategories.push({ name: req.body.name, user: req.user._id });
-    await category.save();
-    res.status(201).json(category);
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-};
-
-export const updateSubcategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const category = await Category.findOne({ _id: req.params.categoryId, user: req.user._id });
-    if(!category) return res.status(404).json({ message: "Category not found" });
-    
-    const sub = category.subcategories.id(req.params.subId as string) as any;
-    if(!sub) return res.status(404).json({ message: "Subcategory not found" });
-    
-    sub.name = req.body.name;
-    await category.save();
-    res.json(category);
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-}
-
-export const deleteSubcategory = async (req: AuthRequest, res: Response) => {
-  try {
-    const txCount = await Transaction.countDocuments({ subcategory: req.params.subId });
-    if (txCount > 0) {
-      return res.status(400).json({ message: `Cannot delete: This subcategory is consumed by ${txCount} transaction record(s).` });
-    }
-    const category = await Category.findOne({ _id: req.params.categoryId, user: req.user._id }) as any;
-    if(!category) return res.status(404).json({ message: "Not found" });
-    category.subcategories = category.subcategories.filter((sub: any) => sub._id.toString() !== req.params.subId);
-    await category.save();
-    res.json(category);
-  } catch (error: any) { res.status(500).json({ message: error.message }); }
-};
+export const deleteSubcategory = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const category = await categoryService.deleteSubcategory(
+    req.user._id.toString(),
+    String(req.params.categoryId),
+    String(req.params.subId)
+  );
+  res.status(200).json(category);
+});

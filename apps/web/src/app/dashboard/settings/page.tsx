@@ -26,6 +26,8 @@ import { useState, useEffect } from "react";
 import api from "@/lib/api";
 import { useLiveTable, createLocalEntity, updateLocalEntity } from "@/hooks/useLocalDB";
 import { luminaDB } from "@/lib/db";
+import { useQueryClient } from "@tanstack/react-query";
+import { isCapacitorNative } from "@/lib/entityUtils";
 
 const COLORS = [
   { name: 'Neon Green', hex: '#6bfe9c' },
@@ -44,6 +46,7 @@ const RADIUS = [
 export default function SettingsPage() {
   const { theme, setTheme, accentColor, setAccentColor, radius, setRadius } = useThemeStore();
   const { user, setUser, logout } = useAuthStore();
+  const queryClient = useQueryClient();
   const router = useRouter();
 
   const [mounted, setMounted] = useState(false);
@@ -128,29 +131,31 @@ export default function SettingsPage() {
     }
   }, [settingsList]);
 
+  const persistSettings = async (next: { autoOpenKeyboard: boolean; smsParserActive: boolean }) => {
+    const existing = await luminaDB.getItemById('settings', 'user_settings');
+    if (existing) {
+      await updateLocalEntity('setting', 'user_settings', next);
+    } else {
+      await createLocalEntity('setting', next, null, 'user_settings');
+    }
+
+    if (user) {
+      setUser({ ...user, settings: { ...user.settings, ...next } });
+    }
+    if (isCapacitorNative()) {
+      try {
+        const { registerPlugin } = await import("@capacitor/core");
+        const LuminaBridge = registerPlugin<any>("LuminaBridge");
+        await LuminaBridge.setSmsParserActive({ active: next.smsParserActive });
+      } catch {}
+    }
+  };
+
   const handleToggleKeyboard = async (checked: boolean) => {
     setAutoOpenKeyboard(checked);
     setUpdatingSettings(true);
     try {
-      const existing = await luminaDB.getItemById('settings', 'user_settings');
-      if (existing) {
-        await updateLocalEntity('setting', 'user_settings', {
-          autoOpenKeyboard: checked,
-          smsParserActive: existing.smsParserActive ?? true
-        });
-      } else {
-        // Create first entry
-        const tempId = await createLocalEntity('setting', {
-          autoOpenKeyboard: checked,
-          smsParserActive: true
-        });
-        // Override local PK ID to 'user_settings' for easy lookup
-        const created = await luminaDB.getItemById('settings', tempId);
-        if (created) {
-          await luminaDB.purgeItemPermanently('settings', tempId);
-          await luminaDB.putItem('settings', { ...created, id: 'user_settings' });
-        }
-      }
+      await persistSettings({ autoOpenKeyboard: checked, smsParserActive });
     } catch (err) {
       console.error("Failed to update user settings:", err);
       setAutoOpenKeyboard(!checked);
@@ -163,23 +168,7 @@ export default function SettingsPage() {
     setSmsParserActive(checked);
     setUpdatingSettings(true);
     try {
-      const existing = await luminaDB.getItemById('settings', 'user_settings');
-      if (existing) {
-        await updateLocalEntity('setting', 'user_settings', {
-          autoOpenKeyboard: existing.autoOpenKeyboard ?? true,
-          smsParserActive: checked
-        });
-      } else {
-        const tempId = await createLocalEntity('setting', {
-          autoOpenKeyboard: true,
-          smsParserActive: checked
-        });
-        const created = await luminaDB.getItemById('settings', tempId);
-        if (created) {
-          await luminaDB.purgeItemPermanently('settings', tempId);
-          await luminaDB.putItem('settings', { ...created, id: 'user_settings' });
-        }
-      }
+      await persistSettings({ autoOpenKeyboard, smsParserActive: checked });
     } catch (err) {
       console.error("Failed to update user settings:", err);
       setSmsParserActive(!checked);
@@ -208,7 +197,8 @@ export default function SettingsPage() {
         await LuminaBridge.saveUserSession({
           token: user.token,
           email: user.email,
-          apiUrl: cleanUrl || getApiBaseUrl()
+          apiUrl: cleanUrl || getApiBaseUrl(),
+          smsParserActive: smsParserActive
         });
       }
 
@@ -231,16 +221,17 @@ export default function SettingsPage() {
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    router.push('/');
+  const handleLogout = async () => {
+    queryClient.clear();
+    await logout();
+    router.replace('/');
   };
 
   if (!mounted) return null;
 
   const getFallbackSession = () => {
     const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    const isCapacitor = typeof window !== 'undefined' && ((window as any).Capacitor !== undefined || window.location.href.startsWith('capacitor://'));
+    const isCapacitor = isCapacitorNative();
     let osName = "Unknown OS";
     if (typeof navigator !== 'undefined') {
       const ua = navigator.userAgent;
@@ -394,7 +385,7 @@ export default function SettingsPage() {
                   onClick={() => setRadius(r.val)}
                   className={`px-3 py-1.5 text-[10px] font-black uppercase tracking-wider transition-all active:scale-95 cursor-pointer ${getToggleButtonRadiusClass()} ${radius === r.val
                       ? 'bg-card text-zinc-900 dark:text-white shadow-sm'
-                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-650 dark:hover:text-zinc-350'
+                      : 'text-zinc-400 dark:text-zinc-500 hover:text-zinc-600 dark:hover:text-zinc-300'
                     }`}
                 >
                   {r.name}
@@ -487,7 +478,7 @@ export default function SettingsPage() {
               </div>
               <div className="text-left min-w-0 flex-1">
                 <p className="font-bold text-sm text-zinc-900 dark:text-white">Custom API Base URL</p>
-                <p className="text-[10px] text-zinc-500 dark:text-zinc-450 mt-0.5 leading-normal">
+                <p className="text-[10px] text-zinc-500 dark:text-zinc-400 mt-0.5 leading-normal">
                   Point this APK to your local machine (e.g. <code className="text-primary font-bold">http://192.168.1.5:5001/api</code>) to sync with your local database. Leave empty to use default production endpoints.
                 </p>
               </div>
@@ -570,7 +561,7 @@ export default function SettingsPage() {
           {displaySessions.map((s) => (
             <div key={s._id} className="px-[15px] py-[12px] flex items-center justify-between gap-4">
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className={`w-9 h-9 flex items-center justify-center bg-zinc-105 dark:bg-zinc-800/70 text-zinc-700 dark:text-zinc-300 shrink-0 ${getToggleButtonRadiusClass()}`}>
+                <div className={`w-9 h-9 flex items-center justify-center bg-zinc-100 dark:bg-zinc-800/70 text-zinc-700 dark:text-zinc-300 shrink-0 ${getToggleButtonRadiusClass()}`}>
                   {s.deviceType === 'Mobile' ? (
                     <Smartphone className="w-4.5 h-4.5" />
                   ) : s.deviceType === 'Tablet' ? (
@@ -583,7 +574,7 @@ export default function SettingsPage() {
                   <p className="font-bold text-sm text-zinc-900 dark:text-white truncate">
                     {s.browserName} on {s.os}
                   </p>
-                  <p className="text-[10px] text-zinc-450 dark:text-zinc-500 truncate mt-0.5">
+                  <p className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate mt-0.5">
                     IP: {s.ip} • Logged in: {new Date(s.createdAt || s.lastUsed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
                   </p>
                 </div>

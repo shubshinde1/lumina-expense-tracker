@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, use, useRef } from "react";
 import { apiFetch } from "@/lib/api";
+import { exportAdminTransactionsCSV, exportAdminTransactionsExcel } from "@/lib/exportUtils";
 import { 
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, 
   PieChart, Pie, Cell, Legend 
@@ -30,6 +31,7 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
   const [historySortOrder, setHistorySortOrder] = useState("desc");
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [exportingHistory, setExportingHistory] = useState(false);
+  const [newPasswordInput, setNewPasswordInput] = useState("");
   const [isExportDropdownOpen, setIsExportDropdownOpen] = useState(false);
   const exportDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -53,6 +55,7 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
         type: historyType,
         sortBy: historySortBy,
         sortOrder: historySortOrder,
+        tz: "Asia/Kolkata",
         ...(historyStartDate && { startDate: historyStartDate }),
         ...(historyEndDate && { endDate: historyEndDate }),
       });
@@ -121,10 +124,11 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
       const queryParams = new URLSearchParams({
         userId: params.id,
         page: "1",
-        limit: totalHistory.toString(),
+        limit: "all",
         type: historyType,
         sortBy: historySortBy,
         sortOrder: historySortOrder,
+        tz: "Asia/Kolkata",
         ...(historyStartDate && { startDate: historyStartDate }),
         ...(historyEndDate && { endDate: historyEndDate }),
       });
@@ -133,9 +137,9 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
       const list = res.transactions || [];
 
       if (format === 'csv') {
-        exportToCSV(list);
+        exportAdminTransactionsCSV(list, { includeUser: false, filenamePrefix: `personal_history_${params.id}` });
       } else {
-        exportToExcel(list);
+        exportAdminTransactionsExcel(list, { includeUser: false, sheetName: "Personal History", filenamePrefix: `personal_history_${params.id}` });
       }
     } catch (error) {
       console.error("Export failed", error);
@@ -143,90 +147,6 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
     } finally {
       setExportingHistory(false);
     }
-  };
-
-  const exportToCSV = (list: any[]) => {
-    const headers = ["Category", "Type", "Description", "Date", "Amount", "Location"];
-    const rows = list.map(t => [
-      t.category?.name || "Other",
-      t.type,
-      t.description || "",
-      new Date(t.date).toLocaleDateString(),
-      t.amount,
-      t.location?.address || ""
-    ]);
-
-    const csvContent = [headers, ...rows]
-      .map(e => e.map(val => `"${String(val).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `personal_history_${params.id}_${new Date().toISOString().slice(0,10)}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const escapeXml = (unsafe: string) => {
-    return unsafe.replace(/[<>&'"]/g, (c) => {
-      switch (c) {
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '&': return '&amp;';
-        case '\'': return '&apos;';
-        case '"': return '&quot;';
-        default: return c;
-      }
-    });
-  };
-
-  const exportToExcel = (list: any[]) => {
-    const rowsXML = list.map(t => `
-      <Row>
-        <Cell><Data ss:Type="String">${escapeXml(t.category?.name || "Other")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.type)}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.description || "")}</Data></Cell>
-        <Cell><Data ss:Type="String">${new Date(t.date).toLocaleDateString()}</Data></Cell>
-        <Cell><Data ss:Type="Number">${t.amount}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.location?.address || "")}</Data></Cell>
-      </Row>
-    `).join("");
-
-    const xmlTemplate = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:o="urn:schemas-microsoft-com:office:office"
-          xmlns:x="urn:schemas-microsoft-com:office:excel"
-          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:html="http://www.w3.org/TR/REC-html40">
-  <Worksheet ss:Name="Personal History">
-    <Table>
-      <Row>
-        <Cell><Data ss:Type="String">Category</Data></Cell>
-        <Cell><Data ss:Type="String">Type</Data></Cell>
-        <Cell><Data ss:Type="String">Description</Data></Cell>
-        <Cell><Data ss:Type="String">Date</Data></Cell>
-        <Cell><Data ss:Type="String">Amount</Data></Cell>
-        <Cell><Data ss:Type="String">Location</Data></Cell>
-      </Row>
-      ${rowsXML}
-    </Table>
-  </Worksheet>
-</Workbook>`;
-
-    const blob = new Blob([xmlTemplate], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `personal_history_${params.id}_${new Date().toISOString().slice(0,10)}.xls`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   };
 
   const fetchUserData = () => {
@@ -280,19 +200,22 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
   if (loading) return <div className="text-zinc-500 py-20 text-center animate-pulse">Analyzing User Data...</div>;
   if (!data) return <div className="text-zinc-500 py-20 text-center">User data not found.</div>;
 
-  // Format monthly stats for chart
+  // Format monthly stats for chart keyed by YYYY-MM so same months across years never merge
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const chartData = data.monthlyTrends.reduce((acc: any[], curr: any) => {
-    const monthName = months[curr._id.month - 1];
-    let existing = acc.find(a => a.month === monthName);
+    const year = curr._id.year;
+    const monthIndex = curr._id.month - 1;
+    const key = `${year}-${String(curr._id.month).padStart(2, "0")}`;
+    const label = `${months[monthIndex]} '${String(year).slice(-2)}`;
+    let existing = acc.find(a => a.key === key);
     if (!existing) {
-      existing = { month: monthName, income: 0, expense: 0 };
+      existing = { key, month: label, income: 0, expense: 0 };
       acc.push(existing);
     }
     if (curr._id.type === 'income') existing.income = curr.total;
     if (curr._id.type === 'expense') existing.expense = curr.total;
     return acc;
-  }, []);
+  }, []).sort((a: any, b: any) => a.key.localeCompare(b.key));
 
   const COLORS = ['#6bfe9c', '#3b82f6', '#f43f5e', '#a855f7', '#eab308', '#06b6d4'];
 
@@ -463,16 +386,16 @@ export default function UserDetailPage({ params: paramsPromise }: { params: Prom
                             <Key className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-500 transition-colors group-focus-within:text-[#6bfe9c]" />
                             <input 
                                 type="password" 
-                                id="new_pass_input"
+                                value={newPasswordInput}
+                                onChange={(e) => setNewPasswordInput(e.target.value)}
                                 placeholder="New password" 
                                 className="w-full bg-[#131315] border border-[#48474a] rounded-lg pl-9 pr-4 py-2 text-xs text-white focus:outline-none focus:border-[#6bfe9c] transition-all"
                             />
                         </div>
                         <button 
-                            onClick={() => {
-                                const input = document.getElementById('new_pass_input') as HTMLInputElement;
-                                resetPassword(input.value);
-                                input.value = '';
+                            onClick={async () => {
+                                await resetPassword(newPasswordInput);
+                                setNewPasswordInput('');
                             }}
                             className="w-full mt-2 bg-zinc-800 text-zinc-300 py-2 rounded-lg text-[9px] font-bold hover:bg-zinc-700 transition-colors border border-white/5 cursor-pointer"
                         >

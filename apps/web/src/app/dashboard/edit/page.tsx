@@ -12,6 +12,8 @@ import api from "@/lib/api";
 import { toLocalDateTimeLocal, fromLocalDateTimeLocal } from "@/lib/dateUtils";
 import { Geolocation } from "@capacitor/geolocation";
 import { useLiveTransactions, useLiveTable, updateLocalEntity } from "@/hooks/useLocalDB";
+import { getEntityId } from "@/lib/entityUtils";
+import { toast } from "sonner";
 
 export default function EditTransactionPage() {
   return (
@@ -49,8 +51,16 @@ function EditContent() {
     }
   }, [user, router, isMounted]);
 
-  // Auto-fetch location on mount
+  const { transactions, loading: txLoading } = useLiveTransactions();
+  const { items: categories, loading: isLoadingCats } = useLiveTable('categories');
+  const { items: paymentModes = [], loading: isLoadingPayModes } = useLiveTable('payment_modes');
+
+  const transaction = transactions.find(t => t.id === id || t.server_id === id || t._id === id);
+  const isLoadingTx = txLoading;
+
+  // Only fetch current GPS if the loaded transaction does NOT already have a saved location
   useEffect(() => {
+    if (isLoadingTx || !transaction || transaction.location) return;
     let mounted = true;
     const fetchLocation = async () => {
       try {
@@ -68,7 +78,7 @@ function EditContent() {
           const data = await res.json();
           const place = data.address?.city || data.address?.town || data.address?.village || data.address?.state || `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
           setLocationObj({ lat: latitude, lng: longitude, address: place });
-        } catch (e) {
+        } catch {
           setLocationObj({ lat: latitude, lng: longitude, address: `${latitude.toFixed(4)}, ${longitude.toFixed(4)}` });
         }
       } catch (error: any) {
@@ -81,14 +91,7 @@ function EditContent() {
 
     fetchLocation();
     return () => { mounted = false; };
-  }, []);
-
-  const { transactions, loading: txLoading } = useLiveTransactions();
-  const { items: categories, loading: isLoadingCats } = useLiveTable('categories');
-  const { items: paymentModes = [], loading: isLoadingPayModes } = useLiveTable('payment_modes');
-
-  const transaction = transactions.find(t => t.id === id || t.server_id === id);
-  const isLoadingTx = txLoading;
+  }, [isLoadingTx, transaction?.id]);
 
   useEffect(() => {
     if (transaction) {
@@ -126,7 +129,9 @@ function EditContent() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const finalAmount = amount.split('+').reduce((sum, val) => sum + (Number(val) || 0), 0);
-    if (!finalAmount || !categoryId) return alert("Please fill amount and category");
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0 || !categoryId) {
+      return toast.error("Please enter a positive amount and select a category.");
+    }
 
     try {
       setIsSaving(true);
@@ -148,12 +153,6 @@ function EditContent() {
       setIsSaving(false);
     }
   };
-
-  if (!id) return <div className="p-12 text-center text-muted-foreground">Error: No ID Provided</div>;
-
-  if (isLoadingTx) {
-    return <div className="p-12 text-center text-muted-foreground"><Loader2 className="w-6 h-6 animate-spin mx-auto" /></div>;
-  }
 
   return (
     <div className="space-y-3 animate-in slide-in-from-bottom duration-500">
@@ -200,30 +199,32 @@ function EditContent() {
                   }
                   
                   return chunks.map((chunk, chunkIdx) => {
-                    const activeCat = chunk.find((c: any) => c._id === categoryId);
-                    const activeCatIdx = chunk.findIndex((c: any) => c._id === categoryId);
+                    const activeCat = chunk.find((c: any) => getEntityId(c) === categoryId);
+                    const activeCatIdx = chunk.findIndex((c: any) => getEntityId(c) === categoryId);
                     const pointerLefts = ["left-[12.5%]", "left-[37.5%]", "left-[62.5%]", "left-[87.5%]"];
                     const leftClass = activeCatIdx !== -1 ? pointerLefts[activeCatIdx] : "";
                     
                     return (
                       <div key={chunkIdx} className="space-y-3.5">
                         <div className="grid grid-cols-4 gap-3">
-                          {chunk.map((c: any) => (
+                          {chunk.map((c: any) => {
+                            const cId = getEntityId(c);
+                            return (
                             <button
-                              key={c._id}
+                              key={cId}
                               type="button"
-                              onClick={() => setCategoryId(c._id)}
+                              onClick={() => { setCategoryId(cId); setSubcategoryId(""); }}
                               className={`flex flex-col items-center justify-center p-3 rounded-2xl border transition-all ${
-                                categoryId === c._id 
+                                categoryId === cId 
                                   ? 'bg-accent/40 shadow-sm' 
                                   : 'bg-card/30 border-border/80 hover:bg-card/50'
                               }`}
-                              style={categoryId === c._id ? { borderColor: c.color, backgroundColor: `${c.color}15` } : {}}
+                              style={categoryId === cId ? { borderColor: c.color, backgroundColor: `${c.color}15` } : {}}
                             >
                               <div 
                                 className={`w-10 h-10 flex items-center justify-center mb-1.5 transition-all duration-300 ${pillRoundness}`}
                                 style={{ 
-                                  backgroundColor: categoryId === c._id ? `${c.color}22` : `${c.color}0d`,
+                                  backgroundColor: categoryId === cId ? `${c.color}22` : `${c.color}0d`,
                                 }}
                               >
                                 <span 
@@ -235,7 +236,7 @@ function EditContent() {
                               </div>
                               <span className="text-[10px] truncate w-full text-center text-muted-foreground font-semibold">{c.name}</span>
                             </button>
-                          ))}
+                          )})}
                         </div>
 
                         {activeCat && activeCat.subcategories?.length > 0 && (
@@ -248,20 +249,22 @@ function EditContent() {
                               Sub-Category
                             </label>
                             <div className="flex flex-wrap gap-2">
-                              {activeCat.subcategories.map((sub: any) => (
+                              {activeCat.subcategories.map((sub: any) => {
+                                const subId = getEntityId(sub);
+                                return (
                                 <button
-                                  key={sub._id}
+                                  key={subId}
                                   type="button"
-                                  onClick={() => setSubcategoryId(sub._id)}
+                                  onClick={() => setSubcategoryId(subId)}
                                   className={`px-3.5 py-1.5 text-xs font-bold transition-all border ${pillRoundness} ${
-                                    subcategoryId === sub._id 
+                                    subcategoryId === subId 
                                       ? 'bg-primary text-black border-primary' 
                                       : 'bg-background dark:bg-zinc-800/60 text-muted-foreground hover:text-foreground border-border/40'
                                   }`}
                                 >
                                   {sub.name}
                                 </button>
-                              ))}
+                              )})}
                             </div>
                           </div>
                         )}
@@ -306,7 +309,7 @@ function EditContent() {
               <div className="flex flex-wrap gap-2">
                 {paymentModes.map((mode: any) => (
                   <button
-                    key={mode._id}
+                    key={getEntityId(mode)}
                     type="button"
                     onClick={() => {
                       setPaymentMode(mode.name);
@@ -333,7 +336,7 @@ function EditContent() {
                 <div className="flex flex-wrap gap-2">
                   {paymentModes.find((m: any) => m.name === paymentMode)?.subPaymentModes.map((sub: any) => (
                     <button
-                      key={sub._id}
+                      key={getEntityId(sub)}
                       type="button"
                       onClick={() => setSubPaymentMode(sub.name)}
                       className={`px-3 py-1.5 text-[10px] font-bold uppercase transition-all cursor-pointer ${pillRoundness} ${

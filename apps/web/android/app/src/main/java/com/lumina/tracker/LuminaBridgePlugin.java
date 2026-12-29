@@ -18,6 +18,7 @@ public class LuminaBridgePlugin extends Plugin {
         String token = call.getString("token");
         String email = call.getString("email");
         String apiUrl = call.getString("apiUrl");
+        Boolean smsParserActive = call.getBoolean("smsParserActive", true);
 
         if (token == null || email == null || apiUrl == null) {
             Log.e("LuminaBridgePlugin", "saveUserSession failed: Token, email, or API URL is null.");
@@ -25,32 +26,22 @@ public class LuminaBridgePlugin extends Plugin {
             return;
         }
 
-        Log.d("LuminaBridgePlugin", "saveUserSession: Syncing session to SharedPreferences. Email: " + email + ", API: " + apiUrl);
-
-        SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
-        prefs.edit()
-             .putString("token", token)
-             .putString("email", email)
-             .putString("apiUrl", apiUrl)
-             .commit();
-
-        SecurePrefs.saveSession(getContext(), token, email, apiUrl);
-
+        // Persist secrets ONLY in EncryptedSharedPreferences (SecurePrefs also clears legacy plaintext keys)
+        SecurePrefs.saveSession(getContext(), token, email, apiUrl, Boolean.TRUE.equals(smsParserActive));
         call.resolve();
     }
 
     @PluginMethod
     public void clearUserSession(PluginCall call) {
-        Log.d("LuminaBridgePlugin", "clearUserSession: Clearing user session from SharedPreferences.");
-        SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
-        prefs.edit()
-             .remove("token")
-             .remove("email")
-             .remove("apiUrl")
-             .commit();
-
+        Log.d("LuminaBridgePlugin", "clearUserSession: Clearing encrypted and legacy sessions.");
         SecurePrefs.clearSession(getContext());
+        call.resolve();
+    }
 
+    @PluginMethod
+    public void setSmsParserActive(PluginCall call) {
+        Boolean active = call.getBoolean("active", true);
+        SecurePrefs.setSmsParserActive(getContext(), Boolean.TRUE.equals(active));
         call.resolve();
     }
 
@@ -58,7 +49,7 @@ public class LuminaBridgePlugin extends Plugin {
     public void getPendingSmsList(PluginCall call) {
         SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
         String pendingSmsJson = prefs.getString("pendingSmsList", "[]");
-        
+
         JSObject ret = new JSObject();
         ret.put("smsList", pendingSmsJson);
         call.resolve(ret);
@@ -67,7 +58,7 @@ public class LuminaBridgePlugin extends Plugin {
     @PluginMethod
     public void clearPendingSmsList(PluginCall call) {
         SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
-        prefs.edit().remove("pendingSmsList").commit();
+        prefs.edit().remove("pendingSmsList").apply();
         call.resolve();
     }
 
@@ -79,7 +70,7 @@ public class LuminaBridgePlugin extends Plugin {
             return;
         }
         SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
-        prefs.edit().putString("pendingSmsList", smsListJson).commit();
+        prefs.edit().putString("pendingSmsList", smsListJson).apply();
         call.resolve();
     }
 
@@ -104,12 +95,11 @@ public class LuminaBridgePlugin extends Plugin {
 
         SharedPreferences prefs = getContext().getSharedPreferences("LuminaPrefs", Context.MODE_PRIVATE);
         prefs.edit()
-             .putString("widget_balance", balance)
-             .putString("widget_inflow", inflow)
-             .putString("widget_outflow", outflow)
-             .commit();
+            .putString("widget_balance", balance)
+            .putString("widget_inflow", inflow)
+            .putString("widget_outflow", outflow)
+            .apply();
 
-        // Trigger widget update broadcast
         Intent intent = new Intent(getContext(), LuminaAppWidgetProvider.class);
         intent.setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE);
         int[] ids = android.appwidget.AppWidgetManager.getInstance(getContext()).getAppWidgetIds(
@@ -123,9 +113,13 @@ public class LuminaBridgePlugin extends Plugin {
 
     @PluginMethod
     public void getDatabasePasscode(PluginCall call) {
-        String passcode = SecurePrefs.getDatabasePasscode(getContext());
-        JSObject ret = new JSObject();
-        ret.put("passcode", passcode);
-        call.resolve(ret);
+        try {
+            String passcode = SecurePrefs.getDatabasePasscode(getContext());
+            JSObject ret = new JSObject();
+            ret.put("passcode", passcode);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Unable to access secure keystore: " + e.getMessage());
+        }
     }
 }

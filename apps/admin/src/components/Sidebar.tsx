@@ -2,14 +2,15 @@
 import { Users, LayoutDashboard, LogOut, ReceiptText, Megaphone, X, Cpu } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { adminLogout } from "@/lib/api";
 
 export default function Sidebar({ isOpen, onClose }: { isOpen?: boolean, onClose?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
 
-  const handleLogout = () => {
-    localStorage.removeItem("admin_token");
-    router.push("/");
+  const handleLogout = async () => {
+    await adminLogout();
+    router.replace("/");
   };
 
   const navItems = [

@@ -1,14 +1,19 @@
 'use client';
 
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, Loader2, ChevronDown, Edit3, X, Check, ArrowLeft, Landmark, CloudOff } from "lucide-react";
-import api from "@/lib/api";
-import Link from "next/link";
+import { Plus, Trash2, Loader2, ChevronDown, Edit3, X, Check, Landmark } from "lucide-react";
 import { useThemeStore } from "@/stores/useThemeStore";
+import {
+  useLiveTable,
+  createLocalEntity,
+  updateLocalEntity,
+  deleteLocalEntity,
+  mutateLocalSubEntity,
+  OfflineBadge,
+} from "@/hooks/useLocalDB";
+import { getEntityId } from "@/lib/entityUtils";
 
 export default function PaymentModesPage() {
-  const queryClient = useQueryClient();
   const { radius } = useThemeStore();
 
   const getCardRadiusClass = () => {
@@ -33,80 +38,92 @@ export default function PaymentModesPage() {
   const [editingSubId, setEditingSubId] = useState<string | null>(null);
   const [editSubName, setEditSubName] = useState("");
 
-  // Query: Fetch all payment modes (global + user)
-  const { data: paymentModes = [], isLoading } = useQuery<any[]>({
-    queryKey: ['paymentModes'],
-    queryFn: async () => {
-      const response = await api.get('/payment-modes');
-      return response.data || [];
-    }
-  });
+  const { items: paymentModes = [], loading: isLoading } = useLiveTable("payment_modes");
+  const [isMutating, setIsMutating] = useState(false);
 
-  // Mutation: Create parent payment mode
-  const createModeMutation = useMutation({
-    mutationFn: async (name: string) => await api.post('/payment-modes', { name }),
-    onSuccess: () => {
-      setNewModeName("");
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  // Mutation: Update parent payment mode
-  const updateModeMutation = useMutation({
-    mutationFn: async ({ id, name }: { id: string, name: string }) => await api.put(`/payment-modes/${id}`, { name }),
-    onSuccess: () => {
-      setEditingModeId(null);
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  // Mutation: Delete parent payment mode
-  const deleteModeMutation = useMutation({
-    mutationFn: async (id: string) => await api.delete(`/payment-modes/${id}`),
-    onSuccess: () => {
-      setExpanded(null);
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  // Mutation: Add sub-payment mode
-  const addSubMutation = useMutation({
-    mutationFn: async ({ modeId, name }: { modeId: string, name: string }) => 
-      await api.post(`/payment-modes/${modeId}/subpaymentmodes`, { name }),
-    onSuccess: () => {
-      setSubName("");
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  // Mutation: Update sub-payment mode
-  const updateSubMutation = useMutation({
-    mutationFn: async ({ modeId, subId, name }: { modeId: string, subId: string, name: string }) => 
-      await api.put(`/payment-modes/${modeId}/subpaymentmodes/${subId}`, { name }),
-    onSuccess: () => {
-      setEditingSubId(null);
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  // Mutation: Delete sub-payment mode
-  const deleteSubMutation = useMutation({
-    mutationFn: async ({ modeId, subId }: { modeId: string, subId: string }) => 
-      await api.delete(`/payment-modes/${modeId}/subpaymentmodes/${subId}`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['paymentModes'] });
-    }
-  });
-
-  const handleCreateMode = (e: React.FormEvent) => {
+  const handleCreateMode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newModeName.trim()) return;
-    createModeMutation.mutate(newModeName.trim());
+    const trimmed = newModeName.trim();
+    if (!trimmed) return;
+    setIsMutating(true);
+    try {
+      await createLocalEntity("payment_mode", {
+        name: trimmed,
+        isGlobal: false,
+        subPaymentModes: [],
+      });
+      setNewModeName("");
+    } finally {
+      setIsMutating(false);
+    }
   };
 
-  const handleAddSub = (modeId: string) => {
-    if (!subName.trim()) return;
-    addSubMutation.mutate({ modeId, name: subName.trim() });
+  const handleUpdateMode = async (modeId: string) => {
+    const trimmed = editModeName.trim();
+    if (!trimmed) return;
+    await updateLocalEntity("payment_mode", modeId, { name: trimmed });
+    setEditingModeId(null);
+  };
+
+  const handleDeleteMode = async (modeId: string) => {
+    await deleteLocalEntity("payment_mode", modeId);
+    setExpanded(null);
+  };
+
+  const handleAddSub = async (mode: any) => {
+    const trimmed = subName.trim();
+    if (!trimmed) return;
+    const modeId = getEntityId(mode);
+    const serverId = mode.server_id || modeId;
+    const tempSubId = `temp_submode_${Date.now()}`;
+    setSubName("");
+    await mutateLocalSubEntity({
+      type: "payment_mode",
+      parentId: modeId,
+      httpMethod: "post",
+      endpoint: `/payment-modes/${serverId}/subpaymentmodes`,
+      body: { name: trimmed },
+      updater: (parent) => ({
+        ...parent,
+        subPaymentModes: [...(parent.subPaymentModes || []), { _id: tempSubId, id: tempSubId, name: trimmed }],
+      }),
+    });
+  };
+
+  const handleUpdateSub = async (mode: any, subId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const modeId = getEntityId(mode);
+    const serverId = mode.server_id || modeId;
+    setEditingSubId(null);
+    await mutateLocalSubEntity({
+      type: "payment_mode",
+      parentId: modeId,
+      httpMethod: "put",
+      endpoint: `/payment-modes/${serverId}/subpaymentmodes/${subId}`,
+      body: { name: trimmed },
+      updater: (parent) => ({
+        ...parent,
+        subPaymentModes: (parent.subPaymentModes || []).map((s: any) =>
+          getEntityId(s) === subId ? { ...s, name: trimmed } : s
+        ),
+      }),
+    });
+  };
+
+  const handleDeleteSub = async (mode: any, subId: string) => {
+    const modeId = getEntityId(mode);
+    const serverId = mode.server_id || modeId;
+    await mutateLocalSubEntity({
+      type: "payment_mode",
+      parentId: modeId,
+      httpMethod: "delete",
+      endpoint: `/payment-modes/${serverId}/subpaymentmodes/${subId}`,
+      updater: (parent) => ({
+        ...parent,
+        subPaymentModes: (parent.subPaymentModes || []).filter((s: any) => getEntityId(s) !== subId),
+      }),
+    });
   };
 
   if (isLoading) {
@@ -137,10 +154,10 @@ export default function PaymentModesPage() {
           />
           <button
             type="submit"
-            disabled={createModeMutation.isPending}
+            disabled={isMutating}
             className="bg-primary hover:bg-primary/95 text-black px-4 rounded-xl flex items-center justify-center transition-all hover:scale-102 active:scale-98 cursor-pointer disabled:opacity-50"
           >
-            {createModeMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+            {isMutating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
           </button>
         </form>
       </section>
@@ -150,9 +167,11 @@ export default function PaymentModesPage() {
         <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 px-0.5 mb-1 block">Available Modes</span>
         
         <div className={`bg-card overflow-hidden shadow-sm border border-border/40 divide-y divide-border/30 text-zinc-900 dark:text-white ${getCardRadiusClass()}`}>
-          {paymentModes.map((mode: any) => (
+          {paymentModes.map((mode: any) => {
+            const modeId = getEntityId(mode);
+            return (
             <div 
-              key={mode._id} 
+              key={modeId} 
               className="transition-all"
             >
               
@@ -162,7 +181,7 @@ export default function PaymentModesPage() {
                   <div className={`w-9 h-9 flex items-center justify-center bg-zinc-100 dark:bg-zinc-800/70 text-zinc-700 dark:text-zinc-300 shrink-0 ${getToggleButtonRadiusClass()}`}>
                     <Landmark className="w-4.5 h-4.5" />
                   </div>
-                  {editingModeId === mode._id ? (
+                  {editingModeId === modeId ? (
                     <div className="flex items-center gap-1.5 flex-1 max-w-xs">
                       <input
                         type="text"
@@ -171,7 +190,7 @@ export default function PaymentModesPage() {
                         className="bg-background border border-border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-full"
                       />
                       <button
-                        onClick={() => updateModeMutation.mutate({ id: mode._id, name: editModeName })}
+                        onClick={() => handleUpdateMode(modeId)}
                         className="p-1.5 bg-emerald-500/10 text-emerald-500 rounded-lg"
                       >
                         <Check className="w-3.5 h-3.5" />
@@ -190,9 +209,7 @@ export default function PaymentModesPage() {
                         {mode.isGlobal && (
                           <span className="text-[8px] bg-muted text-zinc-500 px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold">System</span>
                         )}
-                        {mode.isOffline && (
-                          <span className="text-[8px] bg-muted text-zinc-500 px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold border border-border flex items-center gap-0.5"><CloudOff className="w-2.5 h-2.5"/>Offline</span>
-                        )}
+                        <OfflineBadge status={mode.sync_status} clientMutationId={mode.client_mutation_id} />
                       </h4>
                     </div>
                   )}
@@ -200,11 +217,11 @@ export default function PaymentModesPage() {
 
                 {/* Parent Actions */}
                 <div className="flex items-center gap-2">
-                  {!mode.isGlobal && editingModeId !== mode._id && (
+                  {!mode.isGlobal && editingModeId !== modeId && (
                     <>
                       <button
                         onClick={() => {
-                          setEditingModeId(mode._id);
+                          setEditingModeId(modeId);
                           setEditModeName(mode.name);
                         }}
                         className="p-2 hover:bg-accent text-muted-foreground hover:text-foreground rounded-lg transition-colors cursor-pointer"
@@ -212,7 +229,7 @@ export default function PaymentModesPage() {
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => deleteModeMutation.mutate(mode._id)}
+                        onClick={() => handleDeleteMode(modeId)}
                         className="p-2 hover:bg-red-500/10 text-red-400/80 hover:text-red-400 rounded-lg transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -220,9 +237,9 @@ export default function PaymentModesPage() {
                     </>
                   )}
                   <button
-                    onClick={() => setExpanded(expanded === mode._id ? null : mode._id)}
+                    onClick={() => setExpanded(expanded === modeId ? null : modeId)}
                     className={`p-2 hover:bg-accent text-muted-foreground hover:text-foreground rounded-lg transition-transform duration-300 cursor-pointer ${
-                      expanded === mode._id ? "rotate-180" : ""
+                      expanded === modeId ? "rotate-180" : ""
                     }`}
                   >
                     <ChevronDown className="w-4 h-4" />
@@ -231,7 +248,7 @@ export default function PaymentModesPage() {
               </div>
 
               {/* Sub-Payment Modes Nested Panel */}
-              {expanded === mode._id && (
+              {expanded === modeId && (
                 <div className="px-4 pb-4 pt-2 bg-muted/40 border-t border-border space-y-4">
                   
                   {/* Create Sub-Payment Mode Row */}
@@ -244,9 +261,9 @@ export default function PaymentModesPage() {
                       className="flex-1 bg-background border border-border rounded-xl px-3 py-2 text-xs focus:outline-none w-full"
                     />
                     <button
-                      onClick={() => handleAddSub(mode._id)}
-                      disabled={addSubMutation.isPending}
-                      className="bg-secondary hover:bg-secondary/80 text-foreground px-3.5 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer border border-border"
+                      onClick={() => handleAddSub(mode)}
+                      disabled={isMutating || !subName.trim()}
+                      className="bg-secondary hover:bg-secondary/80 text-foreground px-3.5 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer border border-border disabled:opacity-50"
                     >
                       Add
                     </button>
@@ -254,15 +271,17 @@ export default function PaymentModesPage() {
 
                   {/* Sub-Payment Modes list */}
                   <div className="space-y-1.5">
-                    {mode.subPaymentModes?.length === 0 ? (
+                    {(!mode.subPaymentModes || mode.subPaymentModes.length === 0) ? (
                       <p className="text-[10px] text-muted-foreground uppercase text-center py-2">No sub-modes configured yet</p>
                     ) : (
-                      mode.subPaymentModes.map((sub: any) => (
+                      mode.subPaymentModes.map((sub: any) => {
+                        const subId = getEntityId(sub);
+                        return (
                         <div 
-                          key={sub._id} 
+                          key={subId} 
                           className="flex items-center justify-between p-2.5 rounded-xl bg-background border border-border"
                         >
-                          {editingSubId === sub._id ? (
+                          {editingSubId === subId ? (
                             <div className="flex items-center gap-1.5 flex-1">
                               <input
                                 type="text"
@@ -271,7 +290,7 @@ export default function PaymentModesPage() {
                                 className="bg-background border border-border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-full"
                               />
                               <button
-                                onClick={() => updateSubMutation.mutate({ modeId: mode._id, subId: sub._id, name: editSubName })}
+                                onClick={() => handleUpdateSub(mode, subId, editSubName)}
                                 className="p-1 bg-emerald-500/10 text-emerald-500 rounded-lg"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -287,14 +306,11 @@ export default function PaymentModesPage() {
                             <>
                               <span className="text-xs text-foreground font-bold flex items-center gap-1.5">
                                 {sub.name}
-                                {sub.isOffline && (
-                                  <span className="text-[8px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold border border-border flex items-center gap-0.5"><CloudOff className="w-2 h-2"/>Offline</span>
-                                )}
                               </span>
                               <div className="flex items-center gap-1.5">
                                 <button
                                   onClick={() => {
-                                    setEditingSubId(sub._id);
+                                    setEditingSubId(subId);
                                     setEditSubName(sub.name);
                                   }}
                                   className="p-1.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
@@ -302,7 +318,7 @@ export default function PaymentModesPage() {
                                   <Edit3 className="w-3 h-3" />
                                 </button>
                                 <button
-                                  onClick={() => deleteSubMutation.mutate({ modeId: mode._id, subId: sub._id })}
+                                  onClick={() => handleDeleteSub(mode, subId)}
                                   className="p-1.5 text-muted-foreground hover:text-red-400 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3 h-3" />
@@ -311,7 +327,7 @@ export default function PaymentModesPage() {
                             </>
                           )}
                         </div>
-                      ))
+                      )})
                     )}
                   </div>
 
@@ -319,7 +335,7 @@ export default function PaymentModesPage() {
               )}
 
             </div>
-          ))}
+          )})}
         </div>
       </section>
 

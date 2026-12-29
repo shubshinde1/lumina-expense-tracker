@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import { apiFetch } from "@/lib/api";
+import { exportAdminTransactionsCSV, exportAdminTransactionsExcel } from "@/lib/exportUtils";
 import {
   ReceiptText,
   ArrowUpRight,
@@ -88,6 +89,7 @@ export default function TransactionsPage() {
         type,
         sortBy,
         sortOrder,
+        tz: "Asia/Kolkata",
         ...(selectedUser && { userId: selectedUser }),
         ...(startDate && { startDate }),
         ...(endDate && { endDate }),
@@ -157,12 +159,12 @@ export default function TransactionsPage() {
   const handleExport = async (format: 'csv' | 'excel') => {
     try {
       setExporting(true);
-      // Fetch all records matching the current filters
       const queryParams = new URLSearchParams({
         page: "1",
-        limit: total.toString(), // Fetch everything matching query
+        limit: "all",
         sortBy,
         sortOrder,
+        tz: "Asia/Kolkata",
       });
 
       if (selectedUser) queryParams.append("userId", selectedUser);
@@ -174,9 +176,9 @@ export default function TransactionsPage() {
       const list = data.transactions || [];
 
       if (format === 'csv') {
-        exportToCSV(list);
+        exportAdminTransactionsCSV(list, { includeUser: true, filenamePrefix: "transactions_export" });
       } else {
-        exportToExcel(list);
+        exportAdminTransactionsExcel(list, { includeUser: true, sheetName: "Transactions", filenamePrefix: "transactions_export" });
       }
     } catch (error) {
       console.error("Export failed", error);
@@ -184,96 +186,6 @@ export default function TransactionsPage() {
     } finally {
       setExporting(false);
     }
-  };
-
-  const exportToCSV = (list: any[]) => {
-    const headers = ["User Name", "User Email", "Category", "Type", "Description", "Date", "Amount", "Payment Mode"];
-    const rows = list.map(t => [
-      t.user?.name || "Deleted User",
-      t.user?.email || "N/A",
-      t.category?.name || "Other",
-      t.type,
-      t.description || "",
-      new Date(t.date).toLocaleDateString(),
-      t.amount,
-      t.paymentMode || "UPI"
-    ]);
-
-    const csvContent = [headers, ...rows]
-      .map(e => e.map(val => `"${String(val).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `transactions_export_${new Date().toISOString().slice(0, 10)}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const exportToExcel = (list: any[]) => {
-    const rowsXML = list.map(t => `
-      <Row>
-        <Cell><Data ss:Type="String">${escapeXml(t.user?.name || "Deleted User")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.user?.email || "N/A")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.category?.name || "Other")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.type)}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.description || "")}</Data></Cell>
-        <Cell><Data ss:Type="String">${new Date(t.date).toLocaleDateString()}</Data></Cell>
-        <Cell><Data ss:Type="Number">${t.amount}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.paymentMode || "UPI")}</Data></Cell>
-      </Row>
-    `).join("");
-
-    const xmlTemplate = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:o="urn:schemas-microsoft-com:office:office"
-          xmlns:x="urn:schemas-microsoft-com:office:excel"
-          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:html="http://www.w3.org/TR/REC-html40">
-  <Worksheet ss:Name="Transactions">
-    <Table>
-      <Row>
-        <Cell><Data ss:Type="String">User Name</Data></Cell>
-        <Cell><Data ss:Type="String">User Email</Data></Cell>
-        <Cell><Data ss:Type="String">Category</Data></Cell>
-        <Cell><Data ss:Type="String">Type</Data></Cell>
-        <Cell><Data ss:Type="String">Description</Data></Cell>
-        <Cell><Data ss:Type="String">Date</Data></Cell>
-        <Cell><Data ss:Type="String">Amount</Data></Cell>
-        <Cell><Data ss:Type="String">Payment Mode</Data></Cell>
-      </Row>
-      ${rowsXML}
-    </Table>
-  </Worksheet>
-</Workbook>`;
-
-    const blob = new Blob([xmlTemplate], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `transactions_export_${new Date().toISOString().slice(0, 10)}.xls`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const escapeXml = (unsafe: string) => {
-    return unsafe.replace(/[<>&'"]/g, (c) => {
-      switch (c) {
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '&': return '&amp;';
-        case '\'': return '&apos;';
-        case '"': return '&quot;';
-        default: return c;
-      }
-    });
   };
 
   return (

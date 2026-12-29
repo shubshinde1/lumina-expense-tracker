@@ -1,3 +1,11 @@
+export function getAdminApiBaseUrl(): string {
+  return process.env.NEXT_PUBLIC_API_URL || "http://localhost:5001/api";
+}
+
+export function getAdminServerHealthUrl(): string {
+  return getAdminApiBaseUrl().replace(/\/api\/?$/, "") + "/health";
+}
+
 export async function apiFetch(endpoint: string, options: RequestInit = {}) {
   const token = typeof window !== "undefined" ? localStorage.getItem("admin_token") : null;
 
@@ -7,8 +15,7 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}) {
     ...options.headers,
   };
 
-  const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
-  const response = await fetch(`${baseURL}${endpoint}`, {
+  const response = await fetch(`${getAdminApiBaseUrl()}${endpoint}`, {
     ...options,
     headers,
   });
@@ -21,8 +28,29 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}) {
     throw new Error("Unauthorized");
   }
 
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.message || "An error occurred");
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("application/json")
+    ? await response.json().catch(() => ({}))
+    : { message: await response.text().catch(() => "Unexpected server response") };
+
+  if (!response.ok) {
+    throw new Error(data.message || `Request failed with status ${response.status}`);
+  }
 
   return data;
+}
+
+export async function adminLogout(): Promise<void> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("admin_token") : null;
+  if (token) {
+    try {
+      await fetch(`${getAdminApiBaseUrl()}/auth/logout`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {}
+  }
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("admin_token");
+  }
 }

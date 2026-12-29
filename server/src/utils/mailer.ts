@@ -1,161 +1,175 @@
 import nodemailer from "nodemailer";
+import { env } from "../config/env";
+import { escapeHtml } from "./validators";
+import { logger } from "./logger";
 
-// Render blocks standard SMTP ports (465/587). 
-// Using an API like Resend is the ONLY reliable way to send mail from Render.
+const RESEND_BATCH_SIZE = 50;
+
 export const sendOtpEmail = async (email: string, otp: string, type: "register" | "reset" | "login") => {
-  const resendApiKey = process.env.RESEND_API_KEY;
-  const smtpUser = process.env.SMTP_USER;
-  
-  const subject = type === "register" 
-    ? "Wealthy: Verify Your Registration" 
-    : type === "reset" 
-      ? "Wealthy: Reset Your Password" 
-      : "Wealthy: Admin Login Verification Code";
+  const subject =
+    type === "register"
+      ? "Wealthy: Verify Your Registration"
+      : type === "reset"
+        ? "Wealthy: Reset Your Password"
+        : "Wealthy: Admin Login Verification Code";
+
+  const copy =
+    type === "register"
+      ? "To finalize your registration, use the code below:"
+      : type === "reset"
+        ? "A password reset was requested. If this was not you, ignore this email."
+        : "To complete your admin login authentication, please use the verification code below:";
 
   const html = `
     <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; text-align: center; padding: 40px; background: #09090b; color: #ffffff; border-radius: 16px; border: 1px solid #27272a; max-width: 500px; margin: 0 auto;">
-      <h2 style="color: #6bfe9c; letter-spacing: 3px; font-weight: 800; text-shadow: 0 0 20px rgba(107, 254, 156, 0.2);">WEALTHY</h2>
+      <h2 style="color: #6bfe9c; letter-spacing: 3px; font-weight: 800;">WEALTHY</h2>
       <div style="height: 1px; background: linear-gradient(90deg, transparent, #27272a, transparent); margin: 20px 0;"></div>
-      <p style="color: #a1a1aa; font-size: 16px;">
-        ${type === 'register' 
-          ? 'To finalize your registration, use the code below:' 
-          : type === 'reset' 
-            ? 'A password reset was requested. If this was not you, ignore this email.' 
-            : 'To complete your admin login authentication, please use the verification code below:'}
-      </p>
-      
-      <div style="font-size: 38px; font-weight: 900; background: #18181b; color: #6bfe9c; padding: 24px; border-radius: 12px; margin: 30px auto; width: fit-content; letter-spacing: 8px; border: 1px solid #3f3f46; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
-        ${otp}
+      <p style="color: #a1a1aa; font-size: 16px;">${copy}</p>
+      <div style="font-size: 38px; font-weight: 900; background: #18181b; color: #6bfe9c; padding: 24px; border-radius: 12px; margin: 30px auto; width: fit-content; letter-spacing: 8px; border: 1px solid #3f3f46;">
+        ${escapeHtml(otp)}
       </div>
-      
       <p style="color: #ef4444; font-size: 11px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">Expiring in 2 minutes</p>
     </div>
   `;
 
-  // METHOD 1: Resend API (Recommended for Render)
-  if (resendApiKey) {
-    console.log("🚀 Sending via Resend API...");
+  // METHOD 1: Resend API (recommended on Render)
+  if (env.resendApiKey) {
     try {
       const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${resendApiKey}`,
+          Authorization: `Bearer ${env.resendApiKey}`,
         },
         body: JSON.stringify({
-          from: "Wealthy Security <security@vsenv.space>", // Using your official verified domain
+          from: env.resendFromAuth,
           to: [email],
           subject,
           html,
         }),
       });
 
-      const data = await response.json();
+      const data: any = await response.json();
       if (!response.ok) {
-        if (data.message?.includes("verify a domain")) {
-          throw new Error("Resend Sandbox Mode: You can only send to your own email address until you verify a domain at resend.com/domains.");
+        if (data?.message?.includes("verify a domain")) {
+          throw new Error(
+            "Resend Sandbox Mode: verify a domain at resend.com/domains before sending to external emails."
+          );
         }
-        throw new Error(data.message || "Resend API Error");
+        throw new Error(data?.message || "Resend API Error");
       }
-      
-      console.log("✅ Email sent successfully via Resend API");
+
+      logger.info("otp_email_sent", { provider: "resend", type });
       return data;
     } catch (err: any) {
-      console.error("❌ Resend API Failed:", err.message);
-      // STOP HERE ON RENDER - No point in trying SMTP if Resend fails a domain check
-      if (process.env.NODE_ENV === "production" || process.env.PORT) {
-        throw err; 
+      logger.error("resend_otp_failed", { type, error: err });
+      if (env.isProduction) {
+        throw err;
       }
     }
   }
 
-  // METHOD 2: Standard SMTP (Works locally, usually fails on Render)
-  const smtpHost = process.env.SMTP_HOST;
-  const smtpPass = process.env.SMTP_PASS;
-  const smtpPort = Number(process.env.SMTP_PORT) || 587;
-
+  // METHOD 2: SMTP (with TLS certificate verification enabled) or Ethereal in non-prod
   let transporter;
-  if (smtpHost && smtpUser) {
-    console.log(`📡 SMTP: Attempting to connect to ${smtpHost}:${smtpPort}...`);
+  if (env.smtpHost && env.smtpUser) {
     transporter = nodemailer.createTransport({
-      host: smtpHost,
-      port: smtpPort,
-      secure: smtpPort === 465,
-      auth: { user: smtpUser, pass: smtpPass },
-      tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' }
+      host: env.smtpHost,
+      port: env.smtpPort,
+      secure: env.smtpPort === 465,
+      auth: { user: env.smtpUser, pass: env.smtpPass },
+      tls: { minVersion: "TLSv1.2" },
     });
-  } else {
-    console.log("🛠️ Using Ethereal Mock Mailer...");
+  } else if (!env.isProduction) {
+    logger.info("using_ethereal_mock_mailer", { type });
     const testAccount = await nodemailer.createTestAccount();
     transporter = nodemailer.createTransport({
       host: "smtp.ethereal.email",
       port: 587,
       auth: { user: testAccount.user, pass: testAccount.pass },
     });
+  } else {
+    throw new Error("No email transport configured in production.");
   }
 
-  try {
-    const info = await transporter.sendMail({
-      from: `"Wealthy Security" <${smtpUser || 'noreply@wealthyapp.com'}>`,
-      to: email,
-      subject,
-      html,
-    });
-    console.log(`✅ Email sent successfully via SMTP`);
-    return info;
-  } catch (err: any) {
-    console.error("🔴 Fatal Error sending Email:", err.message);
-    throw new Error(`Failed to send email: ${err.message}`);
+  const info = await transporter.sendMail({
+    from: `"Wealthy Security" <${env.smtpUser || "noreply@wealthyapp.com"}>`,
+    to: email,
+    subject,
+    html,
+  });
+  logger.info("otp_email_sent", { provider: env.smtpHost ? "smtp" : "ethereal", type });
+  if (!env.smtpHost && !env.isProduction) {
+    logger.debug("ethereal_preview_url", { url: nodemailer.getTestMessageUrl(info) });
   }
+  return info;
 };
 
 export const sendBroadcastEmail = async (emails: string[], subject: string, message: string) => {
-  const resendApiKey = process.env.RESEND_API_KEY;
+  const safeSubject = escapeHtml(subject);
+  const safeMessage = escapeHtml(message).replace(/\r?\n/g, "<br />");
+
   const html = `
     <div style="font-family: sans-serif; padding: 40px; background: #09090b; color: #ffffff; border-radius: 16px; border: 1px solid #27272a; max-width: 600px; margin: 0 auto;">
       <h2 style="color: #6bfe9c;">WEALTHY UPDATE</h2>
+      <h3 style="color: #ffffff; font-size: 18px; margin: 12px 0;">${safeSubject}</h3>
       <div style="height: 1px; background: #27272a; margin: 20px 0;"></div>
-      <p style="color: #a1a1aa; font-size: 16px; line-height: 1.6;">${message}</p>
+      <p style="color: #a1a1aa; font-size: 16px; line-height: 1.6;">${safeMessage}</p>
       <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #27272a; font-size: 11px; color: #52525b;">
         You're receiving this as a registered user of Wealthy.
       </div>
     </div>
   `;
 
-  if (resendApiKey) {
-    try {
-      await fetch("https://api.resend.com/emails", {
+  if (env.resendApiKey) {
+    // Use BCC batches so recipients never see each other's email addresses
+    for (let i = 0; i < emails.length; i += RESEND_BATCH_SIZE) {
+      const batch = emails.slice(i, i + RESEND_BATCH_SIZE);
+      const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${resendApiKey}`,
+          Authorization: `Bearer ${env.resendApiKey}`,
         },
         body: JSON.stringify({
-          from: "Wealthy <updates@vsenv.space>",
-          to: emails,
+          from: env.resendFromUpdates,
+          to: [env.resendFromUpdates],
+          bcc: batch,
           subject,
           html,
         }),
       });
-      return { success: true };
-    } catch (err: any) {
-      console.error("Broadcast failed via Resend:", err.message);
+      if (!response.ok) {
+        const data: any = await response.json().catch(() => ({}));
+        throw new Error(data?.message || `Resend broadcast failed with status ${response.status}`);
+      }
     }
+    logger.info("broadcast_email_sent", { provider: "resend", recipients: emails.length });
+    return { success: true };
   }
 
-  // Fallback SMTP
+  if (!env.smtpHost || !env.smtpUser) {
+    if (!env.isProduction) {
+      logger.warn("broadcast_email_skipped_no_transport", { recipients: emails.length });
+      return { success: true };
+    }
+    throw new Error("No email transport configured for broadcast.");
+  }
+
   const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT) || 587,
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+    host: env.smtpHost,
+    port: env.smtpPort,
+    secure: env.smtpPort === 465,
+    auth: { user: env.smtpUser, pass: env.smtpPass },
+    tls: { minVersion: "TLSv1.2" },
   });
 
   await transporter.sendMail({
-    from: `"Wealthy" <${process.env.SMTP_USER}>`,
-    bcc: emails, // Use Bcc for privacy
+    from: `"Wealthy" <${env.smtpUser}>`,
+    bcc: emails,
     subject,
     html,
   });
+  logger.info("broadcast_email_sent", { provider: "smtp", recipients: emails.length });
 
   return { success: true };
 };

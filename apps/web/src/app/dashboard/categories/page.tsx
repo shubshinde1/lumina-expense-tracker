@@ -1,11 +1,18 @@
 'use client';
 
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Trash2, Settings2, Loader2, ChevronDown, Edit3, X, Check, ArrowLeft, CloudOff } from "lucide-react";
-import api from "@/lib/api";
-import Link from "next/link";
+import { Plus, Trash2, Loader2, ChevronDown, Edit3, X, Check } from "lucide-react";
 import { useThemeStore } from "@/stores/useThemeStore";
+import { toast } from "sonner";
+import {
+  useLiveTable,
+  createLocalEntity,
+  updateLocalEntity,
+  deleteLocalEntity,
+  mutateLocalSubEntity,
+  OfflineBadge,
+} from "@/hooks/useLocalDB";
+import { getEntityId } from "@/lib/entityUtils";
 
 const ICONS_LIST = [
   "wallet", "account_balance", "payments", "credit_card", "receipt_long", "savings", "store",
@@ -26,7 +33,6 @@ const ICONS_LIST = [
 ];
 
 export default function CategoriesPage() {
-  const queryClient = useQueryClient();
   const { radius } = useThemeStore();
 
   const getCardRadiusClass = () => {
@@ -62,74 +68,126 @@ export default function CategoriesPage() {
   const [editingSubId, setEditingSubId] = useState<string | null>(null);
   const [editSubName, setEditSubName] = useState("");
 
-  const { data: categories, isLoading } = useQuery({
-    queryKey: ['categories'],
-    queryFn: async () => {
-      const response = await api.get('/categories');
-      return response.data;
-    }
-  });
+  const { items: categories = [], loading: isLoading } = useLiveTable("categories");
+  const [isMutating, setIsMutating] = useState(false);
 
-  const createCatMutation = useMutation({
-    mutationFn: async (payload: any) => await api.post('/categories', payload),
-    onSuccess: () => {
+  const handleCreateCategory = async () => {
+    if (!newCatName.trim()) return;
+    setIsMutating(true);
+    try {
+      await createLocalEntity("category", {
+        name: newCatName.trim(),
+        color: newCatColor,
+        icon: newCatIcon,
+        type: newCatType,
+        subcategories: [],
+        isGlobal: false,
+      });
       setNewCatName("");
       setShowIconPicker(false);
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to create category");
+    } finally {
+      setIsMutating(false);
     }
-  });
+  };
 
-  const updateCatMutation = useMutation({
-    mutationFn: async ({ id, payload }: { id: string, payload: any }) => await api.put(`/categories/${id}`, payload),
-    onSuccess: () => {
+  const handleUpdateCategory = async (catId: string) => {
+    if (!editCatName.trim()) return;
+    setIsMutating(true);
+    try {
+      await updateLocalEntity("category", catId, {
+        name: editCatName.trim(),
+        type: editCatType,
+        color: editCatColor,
+        icon: editCatIcon,
+      });
       setEditingCatId(null);
       setShowEditIconPicker(false);
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update category");
+    } finally {
+      setIsMutating(false);
     }
-  });
+  };
 
-  const deleteCatMutation = useMutation({
-    mutationFn: async (id: string) => await api.delete(`/categories/${id}`),
-    onSuccess: () => {
+  const handleDeleteCategory = async (catId: string) => {
+    setIsMutating(true);
+    try {
+      await deleteLocalEntity("category", catId);
       setExpanded(null);
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
-    },
-    onError: (error: any) => {
-      alert(error.response?.data?.message || "Failed to delete category");
+      setDeleteConfirmId(null);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete category");
+    } finally {
+      setIsMutating(false);
     }
-  });
+  };
 
-  const addSubMutation = useMutation({
-    mutationFn: async ({ id, name }: { id: string, name: string }) => await api.post(`/categories/${id}/subcategories`, { name }),
-    onSuccess: () => {
-      setSubName("");
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
-    }
-  });
+  const handleAddSub = async (cat: any) => {
+    const trimmed = subName.trim();
+    if (!trimmed) return;
+    const catId = getEntityId(cat);
+    const serverId = cat.server_id || catId;
+    const tempSubId = `temp_sub_${Date.now()}`;
+    setSubName("");
+    await mutateLocalSubEntity({
+      type: "category",
+      parentId: catId,
+      httpMethod: "post",
+      endpoint: `/categories/${serverId}/subcategories`,
+      body: { name: trimmed },
+      updater: (parent) => ({
+        ...parent,
+        subcategories: [...(parent.subcategories || []), { _id: tempSubId, id: tempSubId, name: trimmed }],
+      }),
+    });
+  };
 
-  const updateSubMutation = useMutation({
-    mutationFn: async ({ catId, subId, name }: { catId: string, subId: string, name: string }) => await api.put(`/categories/${catId}/subcategories/${subId}`, { name }),
-    onSuccess: () => {
-      setEditingSubId(null);
-      queryClient.invalidateQueries({ queryKey: ['categories'] });
-    }
-  });
+  const handleUpdateSub = async (cat: any, subId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const catId = getEntityId(cat);
+    const serverId = cat.server_id || catId;
+    setEditingSubId(null);
+    await mutateLocalSubEntity({
+      type: "category",
+      parentId: catId,
+      httpMethod: "put",
+      endpoint: `/categories/${serverId}/subcategories/${subId}`,
+      body: { name: trimmed },
+      updater: (parent) => ({
+        ...parent,
+        subcategories: (parent.subcategories || []).map((s: any) =>
+          getEntityId(s) === subId ? { ...s, name: trimmed } : s
+        ),
+      }),
+    });
+  };
 
-  const deleteSubMutation = useMutation({
-    mutationFn: async ({ catId, subId }: { catId: string, subId: string }) => await api.delete(`/categories/${catId}/subcategories/${subId}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['categories'] }),
-    onError: (error: any) => {
-      alert(error.response?.data?.message || "Failed to delete subcategory");
-    }
-  });
+  const handleDeleteSub = async (cat: any, subId: string) => {
+    const catId = getEntityId(cat);
+    const serverId = cat.server_id || catId;
+    await mutateLocalSubEntity({
+      type: "category",
+      parentId: catId,
+      httpMethod: "delete",
+      endpoint: `/categories/${serverId}/subcategories/${subId}`,
+      updater: (parent) => ({
+        ...parent,
+        subcategories: (parent.subcategories || []).filter((s: any) => getEntityId(s) !== subId),
+      }),
+    });
+  };
 
   const openEditCat = (cat: any) => {
-    setEditingCatId(cat._id);
+    const catId = getEntityId(cat);
+    setEditingCatId(catId);
     setEditCatName(cat.name);
     setEditCatType(cat.type);
     setEditCatColor(cat.color);
     setEditCatIcon(cat.icon);
-    setExpanded(cat._id);
+    setExpanded(catId);
   };
 
   if (isLoading) return <div className="flex justify-center flex-col items-center gap-4 min-h-screen pb-20"><Loader2 className="animate-spin text-primary w-8 h-8" /><p className="text-xs uppercase  text-muted-foreground font-bold">Loading configs...</p></div>;
@@ -191,10 +249,8 @@ export default function CategoriesPage() {
              </button>
 
              <button
-               onClick={() => {
-                 if (newCatName) createCatMutation.mutate({ name: newCatName, color: newCatColor, icon: newCatIcon, type: newCatType });
-               }}
-               disabled={createCatMutation.isPending || !newCatName}
+               onClick={handleCreateCategory}
+               disabled={isMutating || !newCatName.trim()}
                className="h-11 sm:h-full sm:px-4 bg-gradient-to-br from-primary to-[#1fc46a] rounded-xl flex items-center justify-center text-[#003417] active:scale-95 disabled:opacity-50 disabled:grayscale transition-all font-black border-2 border-primary/20"
              >
                <Plus className="w-5 h-5" strokeWidth={3} />
@@ -224,10 +280,12 @@ export default function CategoriesPage() {
         <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 px-0.5 mb-1 block">Categories Ledger</span>
         
         <div className={`bg-card overflow-hidden shadow-sm border border-border/40 divide-y divide-border/30 text-zinc-900 dark:text-white ${getCardRadiusClass()}`}>
-          {categories?.map((cat: any) => (
-            <div key={cat._id} className="transition-all relative">
+          {categories.map((cat: any) => {
+            const catId = getEntityId(cat);
+            return (
+            <div key={catId} className="transition-all relative">
               
-              {editingCatId === cat._id ? (
+              {editingCatId === catId ? (
                 /* Inline Category Edit View */
                 <div className="p-4 bg-accent/30 relative z-40">
                   <p className="text-[10px] uppercase tracking-[0.2em] font-bold text-primary mb-3">Editing Category</p>
@@ -277,10 +335,8 @@ export default function CategoriesPage() {
                       </button>
 
                       <button
-                        onClick={() => {
-                          updateCatMutation.mutate({ id: cat._id, payload: { name: editCatName, type: editCatType, color: editCatColor, icon: editCatIcon } });
-                        }}
-                        disabled={updateCatMutation.isPending || !editCatName}
+                        onClick={() => handleUpdateCategory(catId)}
+                        disabled={isMutating || !editCatName.trim()}
                         className="h-11 sm:h-full sm:px-4 bg-primary text-[#003417] rounded-xl flex items-center justify-center active:scale-95 disabled:opacity-50 transition-all shadow-sm"
                       >
                         <Check className="w-5 h-5" />
@@ -314,7 +370,7 @@ export default function CategoriesPage() {
                 /* Display Category View */
                 <div 
                   className="flex items-center justify-between px-[15px] py-[11px] cursor-pointer hover:bg-accent/40 transition-colors group" 
-                  onClick={() => setExpanded(expanded === cat._id ? null : cat._id)}
+                  onClick={() => setExpanded(expanded === catId ? null : catId)}
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div 
@@ -336,15 +392,13 @@ export default function CategoriesPage() {
                         {cat.isGlobal && (
                           <span className="text-[8px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold">System</span>
                         )}
-                        {cat.isOffline && (
-                          <span className="text-[8px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold border border-border flex items-center gap-0.5"><CloudOff className="w-2 h-2"/>Offline</span>
-                        )}
+                        <OfflineBadge status={cat.sync_status} clientMutationId={cat.client_mutation_id} />
                       </h4>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {!cat.isGlobal && editingCatId !== cat._id && (
+                    {!cat.isGlobal && editingCatId !== catId && (
                       <>
                         <button
                           onClick={(e) => {
@@ -359,7 +413,7 @@ export default function CategoriesPage() {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            setDeleteConfirmId(cat._id);
+                            setDeleteConfirmId(catId);
                           }}
                           className="p-2 hover:bg-red-500/10 text-red-400/80 hover:text-red-400 rounded-lg transition-colors cursor-pointer"
                         >
@@ -368,14 +422,14 @@ export default function CategoriesPage() {
                       </>
                     )}
                     <div className="p-2 hover:bg-accent text-muted-foreground hover:text-foreground rounded-lg transition-colors">
-                      <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${expanded === cat._id ? "rotate-180" : ""}`} />
+                      <ChevronDown className={`w-4 h-4 transition-transform duration-300 ${expanded === catId ? "rotate-180" : ""}`} />
                     </div>
                   </div>
                 </div>
               )}
 
             {/* Subcategories (Expanded view) */}
-            <div className={`overflow-hidden transition-all duration-300 ease-in-out ${expanded === cat._id ? 'max-h-[800px] opacity-100 border-t border-border bg-muted/40' : 'max-h-0 opacity-0'}`}>
+            <div className={`overflow-hidden transition-all duration-300 ease-in-out ${expanded === catId ? 'max-h-[800px] opacity-100 border-t border-border bg-muted/40' : 'max-h-0 opacity-0'}`}>
               <div className="p-4 space-y-4">
                 
                 {/* Create Subcategory Row */}
@@ -388,13 +442,8 @@ export default function CategoriesPage() {
                     className="flex-1 bg-background border border-border rounded-xl px-3 py-2 text-xs focus:outline-none w-full"
                   />
                   <button
-                    onClick={() => {
-                      if (subName.trim()) {
-                        addSubMutation.mutate({ id: cat._id, name: subName.trim() });
-                        setSubName("");
-                      }
-                    }}
-                    disabled={addSubMutation.isPending || !subName.trim()}
+                    onClick={() => handleAddSub(cat)}
+                    disabled={isMutating || !subName.trim()}
                     className="bg-secondary hover:bg-secondary/80 text-foreground px-3.5 rounded-xl text-xs font-bold transition-all active:scale-95 cursor-pointer border border-border disabled:opacity-50"
                   >
                     Add
@@ -403,15 +452,17 @@ export default function CategoriesPage() {
 
                 {/* Sub-categories List */}
                 <div className="space-y-1.5">
-                  {cat.subcategories?.length === 0 ? (
+                  {(!cat.subcategories || cat.subcategories.length === 0) ? (
                     <p className="text-[10px] text-muted-foreground uppercase text-center py-2">No sub-categories configured yet</p>
                   ) : (
-                    cat.subcategories.map((sub: any) => (
+                    cat.subcategories.map((sub: any) => {
+                      const subId = getEntityId(sub);
+                      return (
                       <div 
-                        key={sub._id} 
+                        key={subId} 
                         className="flex items-center justify-between p-2.5 rounded-xl bg-background border border-border"
                       >
-                        {editingSubId === sub._id ? (
+                        {editingSubId === subId ? (
                           <div className="flex items-center gap-1.5 flex-1">
                             <input
                               type="text"
@@ -420,7 +471,7 @@ export default function CategoriesPage() {
                               className="bg-background border border-border rounded-lg px-2.5 py-1 text-xs focus:outline-none w-full"
                             />
                             <button
-                              onClick={() => updateSubMutation.mutate({ catId: cat._id, subId: sub._id, name: editSubName })}
+                              onClick={() => handleUpdateSub(cat, subId, editSubName)}
                               className="p-1 bg-emerald-500/10 text-emerald-500 rounded-lg"
                             >
                               <Check className="w-3 h-3" />
@@ -436,15 +487,12 @@ export default function CategoriesPage() {
                           <>
                             <span className="text-xs text-foreground font-bold flex items-center gap-1.5">
                               {sub.name}
-                              {sub.isOffline && (
-                                <span className="text-[8px] bg-muted text-muted-foreground px-1.5 py-0.5 rounded uppercase tracking-wider font-semibold border border-border flex items-center gap-0.5"><CloudOff className="w-2 h-2"/>Offline</span>
-                              )}
                             </span>
                             <div className="flex items-center gap-1.5">
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setEditingSubId(sub._id);
+                                  setEditingSubId(subId);
                                   setEditSubName(sub.name);
                                 }}
                                 className="p-1.5 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
@@ -454,7 +502,7 @@ export default function CategoriesPage() {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  deleteSubMutation.mutate({ catId: cat._id, subId: sub._id });
+                                  handleDeleteSub(cat, subId);
                                 }}
                                 className="p-1.5 text-muted-foreground hover:text-red-400 transition-colors cursor-pointer"
                               >
@@ -464,7 +512,7 @@ export default function CategoriesPage() {
                           </>
                         )}
                       </div>
-                    ))
+                    )})
                   )}
                 </div>
 
@@ -472,7 +520,7 @@ export default function CategoriesPage() {
             </div>
 
           </div>
-        ))}
+        )})}
         </div>
       </section>
 
@@ -489,20 +537,16 @@ export default function CategoriesPage() {
               <button 
                 onClick={() => setDeleteConfirmId(null)} 
                 className="flex-1 py-3.5 rounded-xl font-bold text-sm bg-accent text-foreground hover:bg-accent/80 transition-colors"
-                disabled={deleteCatMutation.isPending}
+                disabled={isMutating}
               >
                 Cancel
               </button>
               <button 
-                onClick={() => { 
-                  deleteCatMutation.mutate(deleteConfirmId, {
-                    onSuccess: () => setDeleteConfirmId(null)
-                  }); 
-                }} 
-                disabled={deleteCatMutation.isPending}
+                onClick={() => handleDeleteCategory(deleteConfirmId)} 
+                disabled={isMutating}
                 className="flex-1 py-3.5 rounded-xl font-bold text-sm bg-destructive text-white hover:bg-destructive/90 shadow-[0_8px_16px_-4px_var(--tw-shadow-color)] [--tw-shadow-color:color-mix(in_srgb,var(--color-destructive)_40%,transparent)] transition-all active:scale-95 flex items-center justify-center gap-2"
               >
-                {deleteCatMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+                {isMutating && <Loader2 className="w-4 h-4 animate-spin" />}
                 Delete
               </button>
             </div>

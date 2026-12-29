@@ -1,69 +1,77 @@
 import jwt from "jsonwebtoken";
 import { Request, Response, NextFunction } from "express";
 import { User } from "../models/User";
+import { env } from "../config/env";
+import { ForbiddenError, UnauthorizedError } from "../utils/errors";
+import { logger } from "../utils/logger";
 
 export interface AuthRequest extends Request {
   user?: any;
-  params: any;
-  body: any;
-  headers: any;
+  currentSessionId?: string;
 }
 
-export const protect = async (req: AuthRequest, res: Response, next: NextFunction) => {
-  let token;
+const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
-  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer")) {
-    try {
-      token = req.headers.authorization.split(" ")[1];
-      const decoded: any = jwt.verify(token, process.env.JWT_SECRET || "fallbacksecret");
-
-      const user = await User.findById(decoded.id).select("-password");
-      if (!user) {
-        res.status(401).json({ message: "Not authorized, token failed" });
-        return;
-      }
-
-      if (user.isSuspended) {
-        res.status(403).json({ message: "Your account is suspended. Access denied." });
-        return;
-      }
-
-      const clientTokenVersion = decoded.tokenVersion !== undefined ? decoded.tokenVersion : 0;
-      if (user.tokenVersion !== clientTokenVersion) {
-        res.status(401).json({ message: "Session expired or invalid, please log in again" });
-        return;
-      }
-
-      if (decoded.sessionId) {
-        const sessionExists = user.sessions && user.sessions.some((s: any) => s._id === decoded.sessionId);
-        if (!sessionExists) {
-          res.status(401).json({ message: "Session expired or terminated. Please log in again." });
-          return;
-        }
-        req.user = user;
-        req.user.currentSessionId = decoded.sessionId;
-      } else {
-        req.user = user;
-      }
-
-      next();
-    } catch (error) {
-      console.error(error);
-      res.status(401).json({ message: "Not authorized, token failed" });
-      return;
-    }
+export const protect = async (req: AuthRequest, _res: Response, next: NextFunction) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return next(new UnauthorizedError("Not authorized, no token", "NO_TOKEN"));
   }
 
-  if (!token) {
-    res.status(401).json({ message: "Not authorized, no token" });
-    return;
+  try {
+    const token = authHeader.split(" ")[1];
+    const decoded = jwt.verify(token, env.jwtSecret) as {
+      id: string;
+      sessionId?: string;
+      tokenVersion?: number;
+    };
+
+    const user = await User.findById(decoded.id).select("-password");
+    if (!user) {
+      return next(new UnauthorizedError("Not authorized, token failed", "USER_NOT_FOUND"));
+    }
+
+    if (user.isSuspended) {
+      return next(new ForbiddenError("Your account is suspended. Access denied.", "ACCOUNT_SUSPENDED"));
+    }
+
+    const clientTokenVersion = decoded.tokenVersion !== undefined ? decoded.tokenVersion : 0;
+    if ((user.tokenVersion || 0) !== clientTokenVersion) {
+      return next(new UnauthorizedError("Session expired or invalid, please log in again", "TOKEN_REVOKED"));
+    }
+
+    if (decoded.sessionId) {
+      const session = user.sessions?.find((s: any) => s._id === decoded.sessionId);
+      if (!session) {
+        return next(
+          new UnauthorizedError("Session expired or terminated. Please log in again.", "SESSION_REVOKED")
+        );
+      }
+
+      req.currentSessionId = decoded.sessionId;
+      (user as any).currentSessionId = decoded.sessionId;
+
+      // Best-effort throttled lastUsed update
+      const lastUsedMs = session.lastUsed ? new Date(session.lastUsed).getTime() : 0;
+      if (Date.now() - lastUsedMs > SESSION_TOUCH_INTERVAL_MS) {
+        User.updateOne(
+          { _id: user._id, "sessions._id": decoded.sessionId },
+          { $set: { "sessions.$.lastUsed": new Date() } }
+        ).catch((err) => logger.warn("failed_to_touch_session", { error: err }));
+      }
+    }
+
+    req.user = user;
+    next();
+  } catch (error) {
+    logger.warn("auth_token_failed", { requestId: req.requestId, error });
+    next(new UnauthorizedError("Not authorized, token failed", "INVALID_TOKEN"));
   }
 };
 
-export const admin = (req: AuthRequest, res: Response, next: NextFunction) => {
+export const admin = (req: AuthRequest, _res: Response, next: NextFunction) => {
   if (req.user && req.user.role === "admin") {
-    next();
-  } else {
-    res.status(403).json({ message: "Not authorized as an admin" });
+    return next();
   }
+  return next(new ForbiddenError("Not authorized as an admin", "ADMIN_REQUIRED"));
 };

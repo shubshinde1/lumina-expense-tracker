@@ -11,6 +11,7 @@ import { getTodayIST, formatDateIST } from "@/lib/dateUtils";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { useLiveTransactions, useLiveTable, createLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
+import { getEntityId, isCapacitorNative } from "@/lib/entityUtils";
 
 const TEMPLATES = [
   { label: "☕ Coffee", amount: 50, description: "Coffee", type: "expense", categoryKeyword: "Food" },
@@ -42,11 +43,11 @@ export default function DashboardPage() {
     const catRef = tx.category;
     let matchedCategory = null;
     if (typeof catRef === 'string') {
-      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef);
+      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef || c._id === catRef);
     } else if (typeof catRef === 'object' && catRef !== null) {
       matchedCategory = {
-        id: catRef._id || catRef.id,
-        server_id: catRef._id || catRef.id,
+        id: getEntityId(catRef),
+        server_id: getEntityId(catRef),
         name: catRef.name,
         icon: catRef.icon,
         color: catRef.color,
@@ -79,8 +80,8 @@ export default function DashboardPage() {
         amount: clip.amount,
         description: clip.description,
         date: new Date().toISOString(),
-        category: match.id,
-        subcategory: match.subcategories && match.subcategories.length > 0 ? match.subcategories[0]._id : undefined,
+        category: getEntityId(match),
+        subcategory: match.subcategories && match.subcategories.length > 0 ? getEntityId(match.subcategories[0]) : undefined,
         paymentMode: "UPI"
       });
       toast.success(`Logged: ${clip.description} - ₹${clip.amount}`);
@@ -125,33 +126,24 @@ export default function DashboardPage() {
     }
   }, [user, isMounted]);
 
-  // Sync dashboard stats to native Android Widget
+  // Sync dashboard stats to native Android Widget (primitive deps prevent firing every render)
   useEffect(() => {
+    if (!isMounted || !isCapacitorNative()) return;
     const syncStatsToWidget = async () => {
       try {
-        const { Capacitor, registerPlugin } = await import("@capacitor/core");
-        if (Capacitor.isNativePlatform() && data) {
-          const LuminaBridge = registerPlugin<any>('LuminaBridge');
-          const formattedBalance = `₹${data.balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-          const formattedInflow = `₹${data.income.toLocaleString('en-IN')}`;
-          const formattedOutflow = `₹${data.expense.toLocaleString('en-IN')}`;
-          
-          await LuminaBridge.updateWidgetData({
-            balance: formattedBalance,
-            inflow: formattedInflow,
-            outflow: formattedOutflow
-          });
-          console.log("✅ Synced updated statistics to home screen widget storage");
-        }
+        const { registerPlugin } = await import("@capacitor/core");
+        const LuminaBridge = registerPlugin<any>('LuminaBridge');
+        await LuminaBridge.updateWidgetData({
+          balance: `₹${balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
+          inflow: `₹${income.toLocaleString('en-IN')}`,
+          outflow: `₹${expense.toLocaleString('en-IN')}`
+        });
       } catch (err) {
         console.warn("⚠️ Failed to sync stats to widget:", err);
       }
     };
-
-    if (data && isMounted) {
-      syncStatsToWidget();
-    }
-  }, [data, isMounted]);
+    syncStatsToWidget();
+  }, [balance, income, expense, isMounted]);
 
 
 
@@ -288,11 +280,12 @@ export default function DashboardPage() {
 
           {recentTransactions.slice(0, 6).map((tx: any) => {
             const subCategoryName = tx.subcategory && tx.category?.subcategories 
-              ? tx.category.subcategories.find((s: any) => s._id === tx.subcategory || s.id === tx.subcategory)?.name 
+              ? tx.category.subcategories.find((s: any) => getEntityId(s) === tx.subcategory)?.name 
               : null;
+            const txId = getEntityId(tx);
 
             return (
-            <div key={tx.id} onClick={() => router.push(`/dashboard/edit?id=${tx.id}`)} className="flex items-center justify-between p-3 rounded-2xl hover:bg-accent/60 transition-colors cursor-pointer group">
+            <div key={txId} onClick={() => router.push(`/dashboard/edit?id=${txId}`)} className="flex items-center justify-between p-3 rounded-2xl hover:bg-accent/60 transition-colors cursor-pointer group">
               <div className="flex items-center gap-4 flex-1 min-w-0">
                 <div
                   className="w-12 h-12 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform shadow-sm shrink-0"

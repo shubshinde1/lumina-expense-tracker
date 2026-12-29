@@ -91,9 +91,8 @@ class LuminaDatabaseHelper private constructor(context: Context) :
                 server_id TEXT,
                 client_mutation_id TEXT,
                 name TEXT NOT NULL,
-                type TEXT,
                 subPaymentModes TEXT,
-                isCustom INTEGER DEFAULT 0,
+                isGlobal INTEGER DEFAULT 0,
                 sync_status TEXT DEFAULT 'pending',
                 depends_on_temp_id TEXT,
                 updated_at INTEGER NOT NULL,
@@ -106,8 +105,8 @@ class LuminaDatabaseHelper private constructor(context: Context) :
                 id TEXT PRIMARY KEY,
                 server_id TEXT,
                 client_mutation_id TEXT,
-                autoOpenKeyboard INTEGER DEFAULT 0,
-                smsParserActive INTEGER DEFAULT 0,
+                autoOpenKeyboard INTEGER DEFAULT 1,
+                smsParserActive INTEGER DEFAULT 1,
                 sync_status TEXT DEFAULT 'pending',
                 depends_on_temp_id TEXT,
                 updated_at INTEGER NOT NULL,
@@ -116,15 +115,27 @@ class LuminaDatabaseHelper private constructor(context: Context) :
         """.trimIndent())
     }
 
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
+        val cursor = db.rawQuery("PRAGMA table_info($table)", null)
+        var exists = false
+        while (cursor.moveToNext()) {
+            if (cursor.getString(cursor.getColumnIndexOrThrow("name")) == column) {
+                exists = true
+                break
+            }
+        }
+        cursor.close()
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
-    }
-
-    override fun getWritableDatabase(passcode: String): SQLiteDatabase {
-        return super.getWritableDatabase(passcode)
-    }
-
-    override fun getReadableDatabase(passcode: String): SQLiteDatabase {
-        return super.getReadableDatabase(passcode)
+        if (oldVersion < 2) {
+            ensureColumn(db, "categories", "type", "TEXT")
+            ensureColumn(db, "categories", "isGlobal", "INTEGER DEFAULT 0")
+            ensureColumn(db, "payment_modes", "isGlobal", "INTEGER DEFAULT 0")
+        }
     }
 }

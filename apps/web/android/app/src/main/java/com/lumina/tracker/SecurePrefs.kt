@@ -1,17 +1,22 @@
 package com.lumina.tracker
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 
 object SecurePrefs {
+    private const val TAG = "LuminaSecurePrefs"
     private const val SECURE_PREFS_NAME = "LuminaPrefsSecure"
+    private const val LEGACY_PREFS_NAME = "LuminaPrefs"
     private const val KEY_TOKEN = "token"
     private const val KEY_API_URL = "apiUrl"
     private const val KEY_EMAIL = "email"
     private const val KEY_DB_PASSCODE = "dbPasscode"
+    private const val KEY_SMS_PARSER_ACTIVE = "smsParserActive"
 
-    private fun getEncryptedPrefs(context: Context) = try {
+    private fun getEncryptedPrefs(context: Context): SharedPreferences? = try {
         val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
         EncryptedSharedPreferences.create(
             SECURE_PREFS_NAME,
@@ -21,24 +26,14 @@ object SecurePrefs {
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
         )
     } catch (e: Exception) {
-        // Fallback to standard SharedPreferences in case of keystore failure
-        context.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        Log.e(TAG, "EncryptedSharedPreferences unavailable; refusing plaintext secret fallback", e)
+        null
     }
 
     @JvmStatic
-    fun saveSession(context: Context, token: String, email: String, apiUrl: String) {
-        val prefs = getEncryptedPrefs(context)
-        prefs.edit()
-            .putString(KEY_TOKEN, token)
-            .putString(KEY_EMAIL, email)
-            .putString(KEY_API_URL, apiUrl)
-            .apply()
-    }
-
-    @JvmStatic
-    fun clearSession(context: Context) {
-        val prefs = getEncryptedPrefs(context)
-        prefs.edit()
+    fun clearLegacyCredentials(context: Context) {
+        context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
             .remove(KEY_TOKEN)
             .remove(KEY_EMAIL)
             .remove(KEY_API_URL)
@@ -46,23 +41,65 @@ object SecurePrefs {
     }
 
     @JvmStatic
+    @JvmOverloads
+    fun saveSession(
+        context: Context,
+        token: String,
+        email: String,
+        apiUrl: String,
+        smsParserActive: Boolean = true
+    ) {
+        clearLegacyCredentials(context)
+        val prefs = getEncryptedPrefs(context) ?: return
+        prefs.edit()
+            .putString(KEY_TOKEN, token)
+            .putString(KEY_EMAIL, email)
+            .putString(KEY_API_URL, apiUrl)
+            .putBoolean(KEY_SMS_PARSER_ACTIVE, smsParserActive)
+            .apply()
+    }
+
+    @JvmStatic
+    fun clearSession(context: Context) {
+        clearLegacyCredentials(context)
+        val prefs = getEncryptedPrefs(context) ?: return
+        prefs.edit()
+            .remove(KEY_TOKEN)
+            .remove(KEY_EMAIL)
+            .remove(KEY_API_URL)
+            .remove(KEY_SMS_PARSER_ACTIVE)
+            .apply()
+    }
+
+    @JvmStatic
     fun getToken(context: Context): String? {
-        return getEncryptedPrefs(context).getString(KEY_TOKEN, null)
+        return getEncryptedPrefs(context)?.getString(KEY_TOKEN, null)
     }
 
     @JvmStatic
     fun getApiUrl(context: Context): String? {
-        return getEncryptedPrefs(context).getString(KEY_API_URL, null)
+        return getEncryptedPrefs(context)?.getString(KEY_API_URL, null)
     }
 
     @JvmStatic
     fun getEmail(context: Context): String? {
-        return getEncryptedPrefs(context).getString(KEY_EMAIL, null)
+        return getEncryptedPrefs(context)?.getString(KEY_EMAIL, null)
+    }
+
+    @JvmStatic
+    fun isSmsParserActive(context: Context): Boolean {
+        return getEncryptedPrefs(context)?.getBoolean(KEY_SMS_PARSER_ACTIVE, true) ?: true
+    }
+
+    @JvmStatic
+    fun setSmsParserActive(context: Context, active: Boolean) {
+        getEncryptedPrefs(context)?.edit()?.putBoolean(KEY_SMS_PARSER_ACTIVE, active)?.apply()
     }
 
     @JvmStatic
     fun getDatabasePasscode(context: Context): String {
         val prefs = getEncryptedPrefs(context)
+            ?: throw IllegalStateException("Android Keystore unavailable for encrypted database passcode")
         var passcode = prefs.getString(KEY_DB_PASSCODE, null)
         if (passcode == null) {
             passcode = java.util.UUID.randomUUID().toString()

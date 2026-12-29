@@ -7,10 +7,12 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useThemeStore } from "@/stores/useThemeStore";
-import { formatDateIST, formatTimeIST, getTodayIST, getYesterdayIST, isSameDayIST, getStartOfMonthIST } from "@/lib/dateUtils";
+import { formatDateIST, formatTimeIST, getDateKeyIST, getTodayIST, getYesterdayIST, matchesTimeFilterIST } from "@/lib/dateUtils";
 import HorizontalDateSelector from "@/components/HorizontalDateSelector";
 import { useLiveTransactions, useLiveTable, deleteLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
 import { useHeaderStore } from "@/stores/useHeaderStore";
+import { getEntityId } from "@/lib/entityUtils";
+import { exportTransactionsToCSV, exportTransactionsToExcel } from "@/lib/exportUtils";
 
 function groupByDate(transactions: any[]) {
   const groupsMap = new Map<string, any[]>();
@@ -22,8 +24,7 @@ function groupByDate(transactions: any[]) {
   const yesterdayStr = getYesterdayIST();
 
   sortedTransactions.forEach((tx) => {
-    // Simpler way:
-    const txGroupDate = new Date(tx.date).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const txGroupDate = getDateKeyIST(tx.date);
     
     let label: string;
     if (txGroupDate === todayStr) label = 'Today';
@@ -96,32 +97,11 @@ export default function HistoryPage() {
       if (!matchDesc && !matchMode && !matchLoc) return false;
     }
 
-    const now = new Date();
-    const txDate = new Date(tx.date);
-    if (timeFilter === 'week') {
-      const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-      if (txDate < weekAgo) return false;
-    } else if (timeFilter === 'month') {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      if (txDate < startOfMonth) return false;
-    } else if (timeFilter === 'quarter') {
-      const quarterAgo = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate());
-      if (txDate < quarterAgo) return false;
-    } else if (timeFilter === 'custom') {
-      if (customStart && txDate < new Date(customStart)) return false;
-      if (customEnd) {
-        const end = new Date(customEnd);
-        end.setHours(23, 59, 59, 999);
-        if (txDate > end) return false;
-      }
-    } else if (timeFilter === 'exact_date') {
-      const startOfDay = new Date(selectedDate);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(selectedDate);
-      endOfDay.setHours(23, 59, 59, 999);
-      if (txDate < startOfDay || txDate > endOfDay) return false;
-    }
-    return true;
+    return matchesTimeFilterIST(tx.date, timeFilter, {
+      selectedDate,
+      customStart,
+      customEnd,
+    });
   });
 
   const totalCount = filteredTransactions.length;
@@ -145,11 +125,11 @@ export default function HistoryPage() {
     const catRef = tx.category;
     let matchedCategory = null;
     if (typeof catRef === 'string') {
-      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef);
+      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef || c._id === catRef);
     } else if (typeof catRef === 'object' && catRef !== null) {
       matchedCategory = {
-        id: catRef._id || catRef.id,
-        server_id: catRef._id || catRef.id,
+        id: getEntityId(catRef),
+        server_id: getEntityId(catRef),
         name: catRef.name,
         icon: catRef.icon,
         color: catRef.color,
@@ -207,40 +187,23 @@ export default function HistoryPage() {
   const handleExport = async (format: 'csv' | 'excel') => {
     try {
       setExporting(true);
-      const params: any = {};
-      if (filter !== "all") params.type = filter;
-      if (debouncedSearch.trim()) params.search = debouncedSearch.trim();
-
-      const now = new Date();
-      if (timeFilter === 'week') {
-        const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
-        params.startDate = weekAgo.toISOString();
-      } else if (timeFilter === 'month') {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-        params.startDate = startOfMonth.toISOString();
-      } else if (timeFilter === 'quarter') {
-        const quarterAgo = new Date(now.getFullYear(), now.getMonth() - 3, now.getDate());
-        params.startDate = quarterAgo.toISOString();
-      } else if (timeFilter === 'custom') {
-        if (customStart) params.startDate = new Date(customStart).toISOString();
-        if (customEnd) params.endDate = new Date(customEnd).toISOString();
-      } else if (timeFilter === 'exact_date') {
-        const startOfDay = new Date(selectedDate);
-        startOfDay.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(selectedDate);
-        endOfDay.setHours(23, 59, 59, 999);
-        params.startDate = startOfDay.toISOString();
-        params.endDate = endOfDay.toISOString();
-      }
-
-      const queryString = new URLSearchParams(params).toString();
-      const res = await api.get(`/transactions?${queryString}`);
-      const list = Array.isArray(res.data) ? res.data : (res.data.transactions || []);
+      // Export from unified local ledger so offline/pending entries are included accurately
+      const list = filteredTransactions.map((tx) => {
+        const catRef = tx.category;
+        const matchedCategory =
+          typeof catRef === 'string'
+            ? (categories || []).find((c: any) => getEntityId(c) === catRef || c.server_id === catRef)
+            : catRef;
+        return {
+          ...tx,
+          category: matchedCategory || { name: 'Other' },
+        };
+      });
 
       if (format === 'csv') {
-        exportToCSV(list);
+        exportTransactionsToCSV(list);
       } else {
-        exportToExcel(list);
+        exportTransactionsToExcel(list);
       }
     } catch (error) {
       console.error("Export failed", error);
@@ -248,96 +211,6 @@ export default function HistoryPage() {
     } finally {
       setExporting(false);
     }
-  };
-
-  const exportToCSV = (list: any[]) => {
-    const headers = ["Category", "Type", "Description", "Date", "Amount", "Payment Mode", "Sub Payment Mode", "Location"];
-    const rows = list.map(t => [
-      t.category?.name || "Other",
-      t.type,
-      t.description || "",
-      new Date(t.date).toLocaleDateString(),
-      t.amount,
-      t.paymentMode || "UPI",
-      t.subPaymentMode || "",
-      t.location?.address || ""
-    ]);
-
-    const csvContent = [headers, ...rows]
-      .map(e => e.map(val => `"${String(val).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `wealthy_history_${new Date().toISOString().slice(0,10)}.csv`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const escapeXml = (unsafe: string) => {
-    return unsafe.replace(/[<>&'"]/g, (c) => {
-      switch (c) {
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '&': return '&amp;';
-        case '\'': return '&apos;';
-        case '"': return '&quot;';
-        default: return c;
-      }
-    });
-  };
-
-  const exportToExcel = (list: any[]) => {
-    const rowsXML = list.map(t => `
-      <Row>
-        <Cell><Data ss:Type="String">${escapeXml(t.category?.name || "Other")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.type)}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.description || "")}</Data></Cell>
-        <Cell><Data ss:Type="String">${new Date(t.date).toLocaleDateString()}</Data></Cell>
-        <Cell><Data ss:Type="Number">${t.amount}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.paymentMode || "UPI")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.subPaymentMode || "")}</Data></Cell>
-        <Cell><Data ss:Type="String">${escapeXml(t.location?.address || "")}</Data></Cell>
-      </Row>
-    `).join("");
-
-    const xmlTemplate = `<?xml version="1.0"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:o="urn:schemas-microsoft-com:office:office"
-          xmlns:x="urn:schemas-microsoft-com:office:excel"
-          xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
-          xmlns:html="http://www.w3.org/TR/REC-html40">
-  <Worksheet ss:Name="Transactions">
-    <Table>
-      <Row>
-        <Cell><Data ss:Type="String">Category</Data></Cell>
-        <Cell><Data ss:Type="String">Type</Data></Cell>
-        <Cell><Data ss:Type="String">Description</Data></Cell>
-        <Cell><Data ss:Type="String">Date</Data></Cell>
-        <Cell><Data ss:Type="String">Amount</Data></Cell>
-        <Cell><Data ss:Type="String">Payment Mode</Data></Cell>
-        <Cell><Data ss:Type="String">Sub Payment Mode</Data></Cell>
-        <Cell><Data ss:Type="String">Location</Data></Cell>
-      </Row>
-      ${rowsXML}
-    </Table>
-  </Worksheet>
-</Workbook>`;
-
-    const blob = new Blob([xmlTemplate], { type: "application/vnd.ms-excel;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `wealthy_history_${new Date().toISOString().slice(0,10)}.xls`);
-    link.style.visibility = "hidden";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
   };
 
   const handleFilterChange = (updater: () => void) => {
@@ -501,17 +374,18 @@ export default function HistoryPage() {
               <p className="text-[11px] font-bold uppercase text-muted-foreground mb-2 px-1">{dateLabel}</p>
               <div className="bg-card rounded-[24px] overflow-hidden border border-border/80 dark:border-zinc-800/40 shadow-sm">
                 {txs.map((tx: any) => {
+                  const txId = getEntityId(tx);
                   const subCategoryName = tx.subcategory && tx.category?.subcategories 
-                    ? tx.category.subcategories.find((s: any) => s._id === tx.subcategory)?.name 
+                    ? tx.category.subcategories.find((s: any) => getEntityId(s) === tx.subcategory)?.name 
                     : null;
 
                   return (
                     <SwipeableTxCard 
-                      key={tx._id} 
+                      key={txId} 
                       tx={tx} 
                       subCategoryName={subCategoryName} 
-                      onEdit={() => router.push(`/dashboard/edit?id=${tx._id}`)}
-                      onDelete={() => setDeleteConfirmId(tx._id)}
+                      onEdit={() => router.push(`/dashboard/edit?id=${txId}`)}
+                      onDelete={() => setDeleteConfirmId(txId)}
                     />
                   );
                 })}

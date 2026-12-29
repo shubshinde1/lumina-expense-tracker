@@ -8,23 +8,24 @@ const sessionSchema = new mongoose.Schema({
   os: { type: String, default: "Unknown OS" },
   ip: { type: String, default: "Unknown IP" },
   createdAt: { type: Date, default: Date.now },
-  lastUsed: { type: Date, default: Date.now }
+  lastUsed: { type: Date, default: Date.now },
 });
 
 const userSchema = new mongoose.Schema(
   {
-    name: { type: String, required: true },
-    email: { type: String, required: true, unique: true },
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     password: { type: String, required: true },
     plan: { type: String, enum: ["free", "premium"], default: "free" },
     role: { type: String, enum: ["user", "admin"], default: "user" },
     isSuspended: { type: Boolean, default: false },
     tokenVersion: { type: Number, default: 0 },
+    timezone: { type: String, default: "Asia/Kolkata" },
     sessions: { type: [sessionSchema], default: [] },
     settings: {
       autoOpenKeyboard: { type: Boolean, default: true },
-      smsParserActive: { type: Boolean, default: true }
-    }
+      smsParserActive: { type: Boolean, default: true },
+    },
   },
   { timestamps: true }
 );

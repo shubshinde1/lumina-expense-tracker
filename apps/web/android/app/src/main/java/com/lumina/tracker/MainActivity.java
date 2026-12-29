@@ -8,6 +8,7 @@ import android.util.Log;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int SMS_PERMISSION_CODE = 101;
@@ -21,6 +22,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Register custom Capacitor plugin BEFORE super.onCreate() so JS bridge exposes it reliably
+        registerPlugin(LuminaBridgePlugin.class);
         super.onCreate(savedInstanceState);
         SmsReceiver.setMainActivity(this);
 
@@ -29,14 +32,13 @@ public class MainActivity extends BridgeActivity {
             launchRoute = intent.getStringExtra("route");
         }
 
-        // Runtime permission check for RECEIVE_SMS, RECORD_AUDIO and POST_NOTIFICATIONS
         boolean hasSms = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
         boolean hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         boolean hasNotifications = true;
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             hasNotifications = ContextCompat.checkSelfPermission(this, "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
         }
-        
+
         if (!hasSms || !hasAudio || !hasNotifications) {
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 ActivityCompat.requestPermissions(this, new String[]{
@@ -71,37 +73,25 @@ public class MainActivity extends BridgeActivity {
     }
 
     public void triggerRouteNavigation(final String route) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (getBridge() != null && getBridge().getWebView() != null && route != null) {
-                    String js = "window.dispatchEvent(new CustomEvent('navigateToRoute', { detail: { route: '" + route + "' } }));";
-                    getBridge().getWebView().evaluateJavascript(js, null);
-                    Log.d("LuminaMainActivity", "Dispatched navigateToRoute JS event successfully: " + route);
-                }
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null && route != null) {
+                // JSONObject.quote safely escapes quotes, backslashes, newlines, and \u2028/\u2029
+                String quotedRoute = JSONObject.quote(route);
+                String js = "window.dispatchEvent(new CustomEvent('navigateToRoute', { detail: { route: " + quotedRoute + " } }));";
+                getBridge().getWebView().evaluateJavascript(js, null);
+                Log.d("LuminaMainActivity", "Dispatched navigateToRoute JS event");
             }
         });
     }
 
     public void triggerSmsReceived(final String sender, final String body) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    // Escape special characters to ensure valid JS evaluate call
-                    String escapedBody = body.replace("\\", "\\\\")
-                                              .replace("'", "\\'")
-                                              .replace("\"", "\\\"")
-                                              .replace("\n", "\\n")
-                                              .replace("\r", "\\r");
-                    String escapedSender = sender.replace("\\", "\\\\")
-                                                  .replace("'", "\\'")
-                                                  .replace("\"", "\\\"");
-
-                    String js = "window.dispatchEvent(new CustomEvent('bankSmsReceived', { detail: { sender: '" + escapedSender + "', body: '" + escapedBody + "' } }));";
-                    getBridge().getWebView().evaluateJavascript(js, null);
-                    Log.d("LuminaMainActivity", "Dispatched bankSmsReceived JS event successfully");
-                }
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null && body != null) {
+                String quotedSender = JSONObject.quote(sender == null ? "Unknown" : sender);
+                String quotedBody = JSONObject.quote(body);
+                String js = "window.dispatchEvent(new CustomEvent('bankSmsReceived', { detail: { sender: " + quotedSender + ", body: " + quotedBody + " } }));";
+                getBridge().getWebView().evaluateJavascript(js, null);
+                Log.d("LuminaMainActivity", "Dispatched bankSmsReceived JS event");
             }
         });
     }

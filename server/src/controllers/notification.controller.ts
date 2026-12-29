@@ -1,59 +1,24 @@
 import { Response } from "express";
 import { AuthRequest } from "../middleware/auth.middleware";
-import { Notification } from "../models/Notification";
+import { asyncHandler } from "../middleware/error.middleware";
+import * as notificationService from "../services/notification.service";
 
-export const getNotifications = async (req: AuthRequest, res: Response) => {
-  try {
-    const notifications = await Notification.find({ user: req.user._id })
-      .sort({ createdAt: -1 })
-      .limit(50); // Cap at 50 for performance
-    res.json(notifications);
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-};
+export const getNotifications = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const list = await notificationService.getNotifications(req.user._id.toString());
+  res.status(200).json(list);
+});
 
-export const markAsRead = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const notification = await Notification.findOneAndUpdate(
-      { _id: req.params.id, user: req.user._id },
-      { $set: { isRead: true } },
-      { new: true }
-    );
-    if (!notification) {
-      res.status(404).json({ message: "Notification not found" });
-      return;
-    }
-    res.json(notification);
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-};
+export const markAsRead = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const notif = await notificationService.markAsRead(req.user._id.toString(), String(req.params.id));
+  res.status(200).json(notif);
+});
 
-export const markAllAsRead = async (req: AuthRequest, res: Response) => {
-  try {
-    await Notification.updateMany(
-      { user: req.user._id, isRead: false },
-      { $set: { isRead: true } }
-    );
-    res.json({ message: "All notifications marked as read" });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-};
+export const markAllAsRead = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const result = await notificationService.markAllAsRead(req.user._id.toString());
+  res.status(200).json(result);
+});
 
-export const deleteNotification = async (req: AuthRequest, res: Response): Promise<void> => {
-  try {
-    const notification = await Notification.findOneAndDelete({
-      _id: req.params.id,
-      user: req.user._id
-    });
-    if (!notification) {
-      res.status(404).json({ message: "Notification not found" });
-      return;
-    }
-    res.json({ message: "Notification removed" });
-  } catch (error: any) {
-    res.status(500).json({ message: error.message });
-  }
-};
+export const deleteNotification = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const result = await notificationService.deleteNotification(req.user._id.toString(), String(req.params.id));
+  res.status(200).json(result);
+});

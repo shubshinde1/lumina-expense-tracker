@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Lock, Mail, Key, ArrowLeft, RefreshCw } from "lucide-react";
+import { getAdminApiBaseUrl } from "@/lib/api";
 
 export default function AdminLogin() {
   const router = useRouter();
@@ -40,8 +41,7 @@ export default function AdminLogin() {
     setError("");
     setSuccess("");
     try {
-      const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
-      const res = await fetch(`${baseURL}/auth/login`, {
+      const res = await fetch(`${getAdminApiBaseUrl()}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
@@ -75,8 +75,7 @@ export default function AdminLogin() {
     setSuccess("");
     setLoadingLoginOtp(true);
     try {
-      const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
-      const res = await fetch(`${baseURL}/auth/login/verify`, {
+      const res = await fetch(`${getAdminApiBaseUrl()}/auth/login/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, otp: loginOtp }),
@@ -84,6 +83,10 @@ export default function AdminLogin() {
       const data = await res.json();
 
       if (!res.ok) throw new Error(data.message || "Invalid or expired OTP");
+
+      if (data.role !== "admin") {
+        throw new Error("Unauthorized: Admin access required.");
+      }
 
       localStorage.setItem("admin_token", data.token);
       router.push("/dashboard");
@@ -100,8 +103,7 @@ export default function AdminLogin() {
     setSuccess("");
     setLoadingForgot(true);
     try {
-      const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
-      const res = await fetch(`${baseURL}/auth/reset/otp`, {
+      const res = await fetch(`${getAdminApiBaseUrl()}/auth/reset/otp`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: forgotEmail }),
@@ -131,8 +133,7 @@ export default function AdminLogin() {
 
     setLoadingReset(true);
     try {
-      const baseURL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5001/api';
-      const res = await fetch(`${baseURL}/auth/reset`, {
+      const res = await fetch(`${getAdminApiBaseUrl()}/auth/reset`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, otp, newPassword }),

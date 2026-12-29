@@ -1,11 +1,19 @@
 import mongoose from "mongoose";
+import { env } from "./env";
+import { logger } from "../utils/logger";
 
-export const connectDB = async () => {
-  try {
-    const conn = await mongoose.connect(process.env.MONGODB_URI || "mongodb://localhost:27017/lumina_expense_tracker");
-    console.log(`MongoDB Connected: ${conn.connection.host}`);
-  } catch (error: any) {
-    console.error(`Error: ${error.message}`);
-    process.exit(1);
+export const connectDB = async (): Promise<void> => {
+  const conn = await mongoose.connect(env.mongodbUri, {
+    serverSelectionTimeoutMS: 10000,
+  });
+  logger.info("MongoDB connected", { host: conn.connection.host, db: conn.connection.name });
+};
+
+export const disconnectDB = async (): Promise<void> => {
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.disconnect();
+    logger.info("MongoDB disconnected");
   }
 };
+
+export const isDatabaseReady = (): boolean => mongoose.connection.readyState === 1;

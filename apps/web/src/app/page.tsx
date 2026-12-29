@@ -9,7 +9,7 @@ import api from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { toast } from "sonner";
 
-type AuthStage = 'login' | 'signup' | 'verify-register' | 'forgot-password' | 'verify-reset';
+type AuthStage = 'login' | 'verify-login' | 'signup' | 'verify-register' | 'forgot-password' | 'verify-reset';
 
 export default function AuthPage() {
   const [activeTab, setActiveTab] = useState<AuthStage>("login");
@@ -36,6 +36,8 @@ export default function AuthPage() {
     onSuccess: (res) => {
       if (res.data?.requiresOtp) {
         toast.message(res.data.message || "Enter the verification code sent to your email.");
+        setOtp('');
+        setActiveTab('verify-login');
         return;
       }
       toast.success("Login successful");
@@ -43,6 +45,17 @@ export default function AuthPage() {
       router.push("/dashboard");
     },
     onError: (err: any) => toast.error(err.response?.data?.message || "Login failed")
+  });
+
+  // 1b. Admin 2FA Login OTP Verification
+  const verifyLoginOtp = useMutation({
+    mutationFn: async () => await api.post('/auth/login/verify', { email, otp }),
+    onSuccess: (res) => {
+      toast.success("Verification successful");
+      setUser(res.data);
+      router.push("/dashboard");
+    },
+    onError: (err: any) => toast.error(err.response?.data?.message || "Invalid or expired OTP")
   });
 
   // 2. Register: Request OTP
@@ -79,11 +92,12 @@ export default function AuthPage() {
     onError: (err: any) => toast.error(err.response?.data?.message || "Password reset failed")
   });
 
-  const isPending = loginMutation.isPending || requestRegisterOtp.isPending || completeRegister.isPending || requestResetOtp.isPending || completeReset.isPending;
+  const isPending = loginMutation.isPending || verifyLoginOtp.isPending || requestRegisterOtp.isPending || completeRegister.isPending || requestResetOtp.isPending || completeReset.isPending;
 
   const handleAuth = (e: React.FormEvent) => {
     e.preventDefault();
     if (activeTab === 'login') loginMutation.mutate();
+    if (activeTab === 'verify-login') verifyLoginOtp.mutate();
     if (activeTab === 'signup') requestRegisterOtp.mutate();
     if (activeTab === 'verify-register') completeRegister.mutate();
     if (activeTab === 'forgot-password') requestResetOtp.mutate();
@@ -120,15 +134,16 @@ export default function AuthPage() {
           </div>
         )}
 
-        {(activeTab === 'forgot-password' || activeTab === 'verify-reset' || activeTab === 'verify-register') && (
+        {(activeTab === 'forgot-password' || activeTab === 'verify-reset' || activeTab === 'verify-register' || activeTab === 'verify-login') && (
            <div className="mb-8">
              <button onClick={() => setActiveTab('login')} className="text-xs uppercase text-primary font-bold hover:underline mb-2">← Back to Login</button>
              <h2 className="text-xl font-bold text-foreground">
+               {activeTab === 'verify-login' && 'Admin Login Verification'}
                {activeTab === 'verify-register' && 'Verify your email'}
                {activeTab === 'forgot-password' && 'Reset Password'}
                {activeTab === 'verify-reset' && 'Secure New Password'}
              </h2>
-             {activeTab === 'verify-register' && <p className="text-xs text-muted-foreground mt-1">We sent a 6-digit code to {email || 'your email'}</p>}
+             {(activeTab === 'verify-register' || activeTab === 'verify-login') && <p className="text-xs text-muted-foreground mt-1">We sent a 6-digit code to {email || 'your email'}</p>}
            </div>
         )}
 
@@ -204,8 +219,8 @@ export default function AuthPage() {
             </div>
           )}
 
-          {/* OTP Input (verify-register, verify-reset) */}
-          {(activeTab === 'verify-register' || activeTab === 'verify-reset') && (
+          {/* OTP Input (verify-login, verify-register, verify-reset) */}
+          {(activeTab === 'verify-login' || activeTab === 'verify-register' || activeTab === 'verify-reset') && (
             <div className="group relative">
               <label className="block font-bold text-[10px] text-muted-foreground mb-2 uppercase">6-Digit Secure OTP</label>
               <div className="relative">
@@ -248,6 +263,7 @@ export default function AuthPage() {
           >
             {isPending && <Loader2 className="w-4 h-4 animate-spin" />}
             {activeTab === 'login' && 'Authorize Access'}
+            {activeTab === 'verify-login' && 'Verify & Sign In'}
             {activeTab === 'signup' && 'Claim Identity (OTP Next)'}
             {activeTab === 'verify-register' && 'Verify & Enter Ledger'}
             {activeTab === 'forgot-password' && 'Request Reset Link'}

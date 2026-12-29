@@ -1,30 +1,27 @@
-'use client';
+"use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { 
-  Bell, 
-  BellRing, 
-  X, 
-  KeyRound, 
-  CreditCard, 
-  Megaphone, 
-  ShieldAlert, 
-  Trash2, 
-  CheckCheck, 
+import {
+  Bell,
+  BellRing,
+  KeyRound,
+  CreditCard,
+  Megaphone,
+  ShieldAlert,
+  Trash2,
+  CheckCheck,
   Loader2,
-  Inbox
+  Inbox,
 } from "lucide-react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
+import { useNotificationsQuery } from "@/hooks/useNotifications";
 
-// Formats mongoose timestamps to local relative time (e.g. "3 mins ago")
 function formatRelativeTime(dateStr: string): string {
   const date = new Date(dateStr);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffSecs = Math.floor(diffMs / 1000);
+  const diffSecs = Math.floor((Date.now() - date.getTime()) / 1000);
   const diffMins = Math.floor(diffSecs / 60);
   const diffHours = Math.floor(diffMins / 60);
   const diffDays = Math.floor(diffHours / 24);
@@ -33,61 +30,19 @@ function formatRelativeTime(dateStr: string): string {
   if (diffMins < 60) return `${diffMins}m ago`;
   if (diffHours < 24) return `${diffHours}h ago`;
   if (diffDays === 1) return "Yesterday";
-  return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
 export default function NotificationCenter() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const router = useRouter();
-  const prevNotifsRef = useRef<string[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Fetch notifications with 15-second polling interval
-  const { data: notifications = [], isLoading } = useQuery<any[]>({
-    queryKey: ['notifications'],
-    queryFn: async () => {
-      const response = await api.get('/notifications');
-      return response.data;
-    },
-    refetchInterval: 15000,
-    refetchIntervalInBackground: true,
-  });
-
+  // Shares cache with DashboardLayout's single NotificationAlerts listener — no duplicate polling or toasts
+  const { data: notifications = [], isLoading } = useNotificationsQuery();
   const unreadCount = notifications.filter((n: any) => !n.isRead).length;
 
-  // Real-time Toast Alerts for new incoming notifications
-  useEffect(() => {
-    if (notifications.length > 0) {
-      const currentUnread = notifications.filter((n: any) => !n.isRead);
-      const newUnread = currentUnread.filter(n => !prevNotifsRef.current.includes(n._id));
-
-      if (newUnread.length > 0) {
-        // Trigger a toast alert for the newest unread notification
-        const latest = newUnread[0];
-        toast(latest.title, {
-          description: latest.message,
-          action: latest.actionUrl ? {
-            label: "View",
-            onClick: () => {
-              markReadMutation.mutate(latest._id);
-              router.push(latest.actionUrl);
-            }
-          } : undefined
-        });
-
-        // Haptic vibe if on mobile PWA device
-        if (typeof navigator !== 'undefined' && navigator.vibrate) {
-          navigator.vibrate([100, 50, 100]);
-        }
-      }
-
-      // Update ref to track current notifications
-      prevNotifsRef.current = notifications.map((n: any) => n._id);
-    }
-  }, [notifications, router]);
-
-  // Click outside listener to close notification panel
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -98,39 +53,28 @@ export default function NotificationCenter() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // 1. Mark Notification as Read
   const markReadMutation = useMutation({
     mutationFn: async (id: string) => await api.put(`/notifications/${id}/read`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    }
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
 
-  // 2. Mark All as Read
   const markAllReadMutation = useMutation({
-    mutationFn: async () => await api.put('/notifications/read-all'),
+    mutationFn: async () => await api.put("/notifications/read-all"),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
       toast.success("All marked as read");
-    }
+    },
   });
 
-  // 3. Delete Notification
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => await api.delete(`/notifications/${id}`),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    }
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
   });
 
   const handleNotificationClick = (notif: any) => {
-    if (!notif.isRead) {
-      markReadMutation.mutate(notif._id);
-    }
+    if (!notif.isRead) markReadMutation.mutate(notif._id);
     setIsOpen(false);
-    if (notif.actionUrl) {
-      router.push(notif.actionUrl);
-    }
+    if (notif.actionUrl) router.push(notif.actionUrl);
   };
 
   const getNotifIcon = (type: string) => {
@@ -170,8 +114,7 @@ export default function NotificationCenter() {
 
   return (
     <div ref={containerRef} className="relative z-[99]">
-      {/* Trigger Button */}
-      <button 
+      <button
         onClick={() => setIsOpen(!isOpen)}
         className="w-12 h-12 rounded-2xl bg-card border border-border flex items-center justify-center shadow-sm relative hover:bg-accent/50 transition-colors"
         title="Notifications"
@@ -188,10 +131,8 @@ export default function NotificationCenter() {
         )}
       </button>
 
-      {/* Glassmorphic Panel */}
       {isOpen && (
         <div className="absolute right-0 mt-3 w-80 md:w-96 rounded-3xl border border-border bg-card/90 backdrop-blur-2xl p-4 shadow-[0_20px_50px_rgba(0,0,0,0.3)] animate-in fade-in slide-in-from-top-4 duration-300">
-          {/* Header */}
           <div className="flex items-center justify-between pb-3 border-b border-border/50 mb-3">
             <div>
               <h3 className="font-heading text-sm font-bold text-foreground">In-App Ledger Alerts</h3>
@@ -200,7 +141,7 @@ export default function NotificationCenter() {
               </p>
             </div>
             {unreadCount > 0 && (
-              <button 
+              <button
                 onClick={() => markAllReadMutation.mutate()}
                 disabled={markAllReadMutation.isPending}
                 className="text-[9px] font-black uppercase text-primary hover:underline flex items-center gap-1 bg-primary/10 px-2.5 py-1.5 rounded-lg border border-primary/10 active:scale-95 transition-all"
@@ -211,7 +152,6 @@ export default function NotificationCenter() {
             )}
           </div>
 
-          {/* List Container */}
           <div className="max-h-80 overflow-y-auto space-y-2.5 pr-0.5">
             {isLoading ? (
               <div className="py-12 flex flex-col items-center justify-center gap-2">
@@ -230,28 +170,25 @@ export default function NotificationCenter() {
               </div>
             ) : (
               notifications.map((notif) => (
-                <div 
+                <div
                   key={notif._id}
                   className={`group flex gap-3 p-3 rounded-2xl border transition-all cursor-pointer relative overflow-hidden ${
-                    notif.isRead 
-                      ? "bg-transparent border-transparent hover:bg-accent/30" 
+                    notif.isRead
+                      ? "bg-transparent border-transparent hover:bg-accent/30"
                       : "bg-primary/[0.03] border-primary/10 hover:bg-primary/[0.05]"
                   }`}
                   onClick={() => handleNotificationClick(notif)}
                 >
-                  {/* Read state dot indicator */}
                   {!notif.isRead && (
                     <div className="absolute left-1.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-primary" />
                   )}
-
-                  {/* Icon wrapper */}
-                  <div className="pl-1">
-                    {getNotifIcon(notif.type)}
-                  </div>
-
-                  {/* Content details */}
+                  <div className="pl-1">{getNotifIcon(notif.type)}</div>
                   <div className="flex-1 min-w-0">
-                    <h5 className={`text-xs font-bold text-foreground leading-snug truncate ${!notif.isRead ? 'font-extrabold text-primary' : ''}`}>
+                    <h5
+                      className={`text-xs font-bold text-foreground leading-snug truncate ${
+                        !notif.isRead ? "font-extrabold text-primary" : ""
+                      }`}
+                    >
                       {notif.title}
                     </h5>
                     <p className="text-[10px] text-muted-foreground leading-normal mt-0.5 break-words line-clamp-2">
@@ -261,8 +198,6 @@ export default function NotificationCenter() {
                       {formatRelativeTime(notif.createdAt)}
                     </span>
                   </div>
-
-                  {/* Individual Delete Action */}
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

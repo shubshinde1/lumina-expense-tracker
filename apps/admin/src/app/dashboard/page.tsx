@@ -1,19 +1,32 @@
 "use client";
 import { useEffect, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, getAdminServerHealthUrl } from "@/lib/api";
 import { Flame, Activity, Users, Receipt, TrendingUp, TrendingDown, Clock, ShieldCheck, ShieldAlert, Zap, Globe } from "lucide-react";
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<any>(null);
+  const [health, setHealth] = useState<{ ok: boolean; db: string; latencyMs: number; uptimeSec: number } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    apiFetch("/admin/stats")
-      .then(res => {
-        setStats(res);
+    const start = performance.now();
+    const healthReq = fetch(getAdminServerHealthUrl())
+      .then(async (res) => {
+        const latencyMs = Math.round(performance.now() - start);
+        const body = await res.json().catch(() => ({}));
+        setHealth({
+          ok: res.ok && body.status === "ok",
+          db: body.db || (res.ok ? "connected" : "unreachable"),
+          latencyMs,
+          uptimeSec: Number(body.uptimeSec) || 0,
+        });
       })
-      .catch(console.error)
-      .finally(() => setLoading(false));
+      .catch(() => setHealth({ ok: false, db: "unreachable", latencyMs: 0, uptimeSec: 0 }));
+
+    Promise.all([
+      apiFetch("/admin/stats").then(setStats).catch(console.error),
+      healthReq,
+    ]).finally(() => setLoading(false));
   }, []);
 
   if (loading) return <div className="text-zinc-500 py-20 text-center animate-pulse">Loading Platform Data...</div>;
@@ -90,22 +103,26 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="flex items-center justify-between p-3 bg-[#131315]/80 rounded-lg border border-[#6bfe9c]/10">
             <div>
-              <p className="text-sm font-bold text-[#6bfe9c]">API Service</p>
-              <p className="text-xs text-zinc-500 mt-0.5">Response Time: 42ms</p>
+              <p className={`text-sm font-bold ${health?.ok ? "text-[#6bfe9c]" : "text-red-400"}`}>API Service</p>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {health ? `Latency: ${health.latencyMs}ms • Uptime: ${health.uptimeSec}s` : "Checking..."}
+              </p>
             </div>
-            <span className="flex h-2.5 w-2.5 rounded-full bg-[#6bfe9c] shadow-[0_0_12px_#6bfe9c]" />
+            <span className={`flex h-2.5 w-2.5 rounded-full ${health?.ok ? "bg-[#6bfe9c] shadow-[0_0_12px_#6bfe9c]" : "bg-red-500"}`} />
           </div>
           <div className="flex items-center justify-between p-3 bg-[#131315]/80 rounded-lg border border-[#6bfe9c]/10">
             <div>
-              <p className="text-sm font-bold text-[#6bfe9c]">Database (MongoDB)</p>
-              <p className="text-xs text-zinc-500 mt-0.5">Atlas Cluster: Healthy</p>
+              <p className={`text-sm font-bold ${health?.db === "connected" ? "text-[#6bfe9c]" : "text-red-400"}`}>Database (MongoDB)</p>
+              <p className="text-xs text-zinc-500 mt-0.5">Status: {health?.db || "unknown"}</p>
             </div>
-            <span className="flex h-2.5 w-2.5 rounded-full bg-[#6bfe9c] shadow-[0_0_12px_#6bfe9c]" />
+            <span className={`flex h-2.5 w-2.5 rounded-full ${health?.db === "connected" ? "bg-[#6bfe9c] shadow-[0_0_12px_#6bfe9c]" : "bg-red-500"}`} />
           </div>
           <div className="flex items-center justify-between p-3 bg-[#131315]/80 rounded-lg border border-blue-500/10">
             <div>
-              <p className="text-sm font-bold text-blue-400">Mobile Sync Service</p>
-              <p className="text-xs text-zinc-500 mt-0.5">Socket Connections: 4 active</p>
+              <p className="text-sm font-bold text-blue-400">Platform Volume</p>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                {stats?.totalTransactions || 0} active transactions
+              </p>
             </div>
             <span className="flex h-2.5 w-2.5 rounded-full bg-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.5)]" />
           </div>

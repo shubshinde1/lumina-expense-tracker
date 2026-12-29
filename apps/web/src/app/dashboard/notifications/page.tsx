@@ -18,11 +18,14 @@ import {
   ChevronDown,
   ChevronUp
 } from "lucide-react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/stores/useAuthStore";
+import { getShortSmsSummary } from "@/lib/smsSummary";
+import { useNotificationsQuery } from "@/hooks/useNotifications";
+import { syncEngine } from "@/lib/syncEngine";
 
 function formatRelativeTime(dateStr: string): string {
   const date = new Date(dateStr);
@@ -40,24 +43,7 @@ function formatRelativeTime(dateStr: string): string {
   return date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-// Local helper to parse SMS amounts and merchants for card title summaries
-const getShortSummary = (body: string) => {
-  const lower = body.toLowerCase();
-  let amount = "";
-  const amtMatch = body.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
-  if (amtMatch) amount = `₹${amtMatch[1]}`;
-
-  let merchant = "";
-  const merchantMatch = body.match(/(?:at|to|info)\s+([A-Za-z0-9\s]+?)(?:\s+via|\s+on|\s+ref|\s+txn|\.)/i);
-  if (merchantMatch) merchant = merchantMatch[1].trim();
-
-  const isDebit = lower.includes("debited") || lower.includes("spent") || lower.includes("paid") || lower.includes("charged");
-
-  if (amount) {
-    return `${isDebit ? "Spent" : "Received"} ${amount}${merchant ? ` at ${merchant}` : ""}`;
-  }
-  return "New transaction SMS detected";
-};
+const getShortSummary = getShortSmsSummary;
 
 export default function NotificationsPage() {
   const user = useAuthStore((s) => s.user);
@@ -193,14 +179,8 @@ export default function NotificationsPage() {
     };
   }, [queryClient]);
 
-  // Fetch db notifications
-  const { data: dbNotifications = [], isLoading, error } = useQuery<any[]>({
-    queryKey: ['notifications'],
-    queryFn: async () => {
-      const response = await api.get('/notifications');
-      return response.data;
-    }
-  });
+  // Shares the single centralized notifications query
+  const { data: dbNotifications = [], isLoading, error } = useNotificationsQuery();
 
   const unreadCount = dbNotifications.filter((n: any) => !n.isRead).length;
 
@@ -277,9 +257,9 @@ export default function NotificationsPage() {
         await dismissOfflineSms(smsText);
       }
       
-      // Refresh the query list
+      // Refresh notifications & pull the newly created transaction into local DB
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] });
+      syncEngine.sync().catch(() => {});
 
       // Automatically redirect to edit mode for the created transaction
       if (res.data?.transaction?._id) {

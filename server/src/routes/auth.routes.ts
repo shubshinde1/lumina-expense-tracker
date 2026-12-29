@@ -1,28 +1,63 @@
 import express from "express";
-import { registerUser, authUser, verifyAdminLoginOtp, requestRegisterOtp, requestResetOtp, resetPassword, updateUserSettings, getActiveSessions, deleteSession, deleteAllOtherSessions } from "../controllers/auth.controller";
+import {
+  registerUser,
+  authUser,
+  logoutUser,
+  verifyAdminLoginOtp,
+  requestRegisterOtp,
+  requestResetOtp,
+  resetPassword,
+  updateUserSettings,
+  getActiveSessions,
+  deleteSession,
+  deleteAllOtherSessions,
+} from "../controllers/auth.controller";
 import { protect } from "../middleware/auth.middleware";
 import { checkIdempotency } from "../middleware/idempotency.middleware";
+import { createRateLimiter } from "../middleware/security.middleware";
 
 const router = express.Router();
 
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  keyPrefix: "auth",
+  message: "Too many authentication attempts. Please try again later.",
+});
+
+const otpRequestLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 6,
+  keyPrefix: "otp_req",
+  message: "Too many OTP requests. Please wait before trying again.",
+});
+
+const otpVerifyLimiter = createRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: 12,
+  keyPrefix: "otp_verify",
+  message: "Too many OTP verification attempts. Please try again later.",
+});
+
 // Registration Flow
-router.post("/register/otp", requestRegisterOtp);
-router.post("/register", registerUser);
+router.post("/register/otp", otpRequestLimiter, requestRegisterOtp);
+router.post("/register", otpVerifyLimiter, registerUser);
 
 // Password Reset Flow
-router.post("/reset/otp", requestResetOtp);
-router.post("/reset", resetPassword);
+router.post("/reset/otp", otpRequestLimiter, requestResetOtp);
+router.post("/reset", otpVerifyLimiter, resetPassword);
 
-// Login Flow
-router.post("/login", authUser);
-router.post("/login/verify", verifyAdminLoginOtp);
+// Login / Logout Flow
+router.post("/login", authLimiter, authUser);
+router.post("/login/verify", otpVerifyLimiter, verifyAdminLoginOtp);
+router.post("/logout", protect, logoutUser);
 
 // User settings route
-router.put("/settings", protect as any, checkIdempotency as any, updateUserSettings);
+router.put("/settings", protect, checkIdempotency, updateUserSettings);
 
 // Session Management routes
-router.get("/sessions", protect as any, getActiveSessions);
-router.delete("/sessions/:id", protect as any, deleteSession);
-router.delete("/sessions", protect as any, deleteAllOtherSessions);
+router.get("/sessions", protect, getActiveSessions);
+router.delete("/sessions/:id", protect, deleteSession);
+router.delete("/sessions", protect, deleteAllOtherSessions);
 
 export default router;

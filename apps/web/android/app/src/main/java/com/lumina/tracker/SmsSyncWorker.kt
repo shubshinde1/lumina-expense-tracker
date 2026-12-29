@@ -125,9 +125,12 @@ class SmsSyncWorker(
                     val endpoint = customObj.getString("endpoint")
                     method = customObj.getString("httpMethod").uppercase()
                     requestUrl = URL("$apiUrl$endpoint")
-                } else if (operation == "create" || (operation == "update" && entityType == "setting")) {
+                } else if (entityType == "setting" && (operation == "create" || operation == "update")) {
                     requestUrl = URL("$apiUrl$route")
-                    method = if (operation == "create") "POST" else "PUT"
+                    method = "PUT"
+                } else if (operation == "create") {
+                    requestUrl = URL("$apiUrl$route")
+                    method = "POST"
                 } else {
                     val serverId = getServerId(db, tableName, localId)
                     if (serverId.isNullOrEmpty()) {

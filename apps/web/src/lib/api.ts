@@ -29,7 +29,8 @@ api.interceptors.response.use(
       requestUrl.includes("/auth/login") ||
       requestUrl.includes("/auth/register") ||
       requestUrl.includes("/auth/reset") ||
-      requestUrl.includes("/auth/logout");
+      requestUrl.includes("/auth/logout") ||
+      requestUrl.includes("/transactions/delete-all");
 
     if (error.response?.status === 401 && !isAuthAttempt && typeof window !== "undefined") {
       if (!isRedirectingToLogin) {

@@ -1,9 +1,10 @@
 import { Transaction } from "../models/Transaction";
 import { Category } from "../models/Category";
 import { Notification } from "../models/Notification";
+import { User } from "../models/User";
 import { parseTransactionText } from "./smsParser.service";
 import { buildDateRangeFilter, parseUpdatedSince } from "../utils/dateUtils";
-import { BadRequestError, NotFoundError } from "../utils/errors";
+import { BadRequestError, ForbiddenError, NotFoundError } from "../utils/errors";
 import {
   assertObjectId,
   assertPositiveAmount,
@@ -466,5 +467,42 @@ export const autoLogSmsTransaction = async (user: any, body: Record<string, any>
   return {
     status: 201,
     data: { transaction: populated, parsedDetails: parsed },
+  };
+};
+
+export const deleteAllTransactions = async (userId: any, rawPassword: unknown) => {
+  if (typeof rawPassword !== "string" || !rawPassword) {
+    throw new BadRequestError("Your login password is required to delete all transactions.", "PASSWORD_REQUIRED");
+  }
+
+  const user = await User.findById(userId);
+  if (!user) {
+    throw new NotFoundError("User not found");
+  }
+
+  const passwordOk = await (user as any).matchPassword(rawPassword);
+  if (!passwordOk) {
+    // Use 403 (not 401) so valid client sessions are not logged out on confirmation typo
+    throw new ForbiddenError("Incorrect password. Your transaction data was not deleted.", "INVALID_PASSWORD");
+  }
+
+  // Soft-delete with updatedAt bump so delta sync wipes transactions on all other devices too.
+  // Clear smsHash so future identical SMS alerts can still be logged cleanly.
+  const result = await Transaction.updateMany(
+    { user: userId, deleted: { $ne: true } },
+    { $set: { deleted: true }, $unset: { smsHash: "" } }
+  );
+
+  // Clean up transaction alerts linked to wiped records
+  await Notification.deleteMany({ user: userId, type: "transaction" });
+
+  logger.info("user_deleted_all_transactions", {
+    userId: userId.toString(),
+    deletedCount: result.modifiedCount || 0,
+  });
+
+  return {
+    message: "All transaction data has been permanently deleted.",
+    deletedCount: result.modifiedCount || 0,
   };
 };

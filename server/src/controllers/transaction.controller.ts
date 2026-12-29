@@ -54,3 +54,8 @@ export const autoLogSmsTransaction = asyncHandler(async (req: AuthRequest, res: 
   const result = await transactionService.autoLogSmsTransaction(req.user, req.body || {});
   res.status(result.status).json(result.data);
 });
+
+export const deleteAllTransactions = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const result = await transactionService.deleteAllTransactions(req.user._id, req.body?.password);
+  res.status(200).json(result);
+});

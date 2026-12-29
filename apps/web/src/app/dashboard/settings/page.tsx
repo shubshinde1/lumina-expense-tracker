@@ -18,7 +18,13 @@ import {
   Cpu,
   Laptop,
   Smartphone,
-  Tablet
+  Tablet,
+  Trash2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  AlertTriangle
 } from "lucide-react";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useRouter } from "next/navigation";
@@ -28,6 +34,7 @@ import { useLiveTable, createLocalEntity, updateLocalEntity } from "@/hooks/useL
 import { luminaDB } from "@/lib/db";
 import { useQueryClient } from "@tanstack/react-query";
 import { isCapacitorNative } from "@/lib/entityUtils";
+import { toast } from "sonner";
 
 const COLORS = [
   { name: 'Neon Green', hex: '#6bfe9c' },
@@ -58,6 +65,13 @@ export default function SettingsPage() {
   const [customApiUrl, setCustomApiUrl] = useState("");
   const [devModeClicks, setDevModeClicks] = useState(0);
   const [isDevMode, setIsDevMode] = useState(false);
+
+  // Delete all transactions modal states
+  const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
 
   const fetchSessions = async () => {
     setFetchingSessions(true);
@@ -225,6 +239,48 @@ export default function SettingsPage() {
     queryClient.clear();
     await logout();
     router.replace('/');
+  };
+
+  const openDeleteAllModal = () => {
+    setDeletePassword("");
+    setDeleteError("");
+    setShowDeletePassword(false);
+    setShowDeleteAllModal(true);
+  };
+
+  const closeDeleteAllModal = () => {
+    if (isDeletingAll) return;
+    setShowDeleteAllModal(false);
+    setDeletePassword("");
+    setDeleteError("");
+  };
+
+  const handleDeleteAllTransactions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletePassword) {
+      setDeleteError("Please enter your login password.");
+      return;
+    }
+
+    setDeleteError("");
+    setIsDeletingAll(true);
+    try {
+      const res = await api.post("/transactions/delete-all", { password: deletePassword });
+      await luminaDB.clearTransactions();
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+      setShowDeleteAllModal(false);
+      setDeletePassword("");
+      toast.success(res.data?.message || "All transactions deleted successfully.");
+    } catch (err: any) {
+      const msg =
+        err?.response?.data?.message ||
+        (typeof navigator !== "undefined" && !navigator.onLine
+          ? "You must be online to verify your password and delete all transactions."
+          : "Failed to delete transactions. Please try again.");
+      setDeleteError(msg);
+    } finally {
+      setIsDeletingAll(false);
+    }
   };
 
   if (!mounted) return null;
@@ -601,9 +657,29 @@ export default function SettingsPage() {
       {/* Section 5: Session Control */}
       <div className="space-y-2">
         <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 px-0.5 mb-1 block">Account</span>
-        <div className={`bg-card overflow-hidden shadow-sm border border-border/40 text-foreground ${getCardRadiusClass()}`}>
+        <div className={`bg-card overflow-hidden shadow-sm border border-border/40 divide-y divide-border/30 text-foreground ${getCardRadiusClass()}`}>
 
-          {/* Row 1: End Session */}
+          {/* Row 1: Delete All Transaction Data */}
+          <button
+            type="button"
+            onClick={openDeleteAllModal}
+            className="w-full px-[15px] py-[11px] flex items-center justify-between gap-4 hover:bg-red-500/5 transition-colors duration-200 cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className={`w-9 h-9 flex items-center justify-center bg-red-500/10 text-red-500 dark:text-red-400 shrink-0 ${getToggleButtonRadiusClass()}`}>
+                <Trash2 className="w-4.5 h-4.5" />
+              </div>
+              <div className="text-left min-w-0">
+                <p className="font-bold text-sm text-red-500 dark:text-red-400">Delete All Data</p>
+                <p className="text-[10px] text-zinc-500 dark:text-zinc-400 truncate">
+                  Permanently remove all transaction records
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-red-400/40 shrink-0" />
+          </button>
+
+          {/* Row 2: End Session */}
           <button
             onClick={handleLogout}
             className="w-full px-[15px] py-[11px] flex items-center justify-between gap-4 hover:bg-red-500/5 transition-colors duration-200 cursor-pointer"
@@ -619,6 +695,83 @@ export default function SettingsPage() {
 
         </div>
       </div>
+
+      {/* Password-Protected Delete All Transactions Modal */}
+      {showDeleteAllModal && (
+        <div
+          className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-6 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={closeDeleteAllModal}
+        >
+          <div
+            className="bg-card w-full max-w-sm rounded-3xl p-6 border border-destructive/30 shadow-2xl animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-14 h-14 bg-destructive/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-destructive/20">
+              <AlertTriangle className="w-7 h-7 text-destructive" />
+            </div>
+            <h3 className="font-heading font-bold text-center text-xl text-foreground mb-2">
+              Delete All Transactions?
+            </h3>
+            <p className="text-center text-xs text-muted-foreground leading-relaxed mb-5">
+              This will permanently erase <span className="font-bold text-foreground">all of your transaction records</span> and reset your balance and analytics across all devices. Your account, categories, and payment modes will be kept.
+            </p>
+
+            <form onSubmit={handleDeleteAllTransactions} className="space-y-4">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Confirm with login password
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground/60" />
+                  <input
+                    type={showDeletePassword ? "text" : "password"}
+                    value={deletePassword}
+                    onChange={(e) => {
+                      setDeletePassword(e.target.value);
+                      if (deleteError) setDeleteError("");
+                    }}
+                    placeholder="Enter your password"
+                    autoFocus
+                    disabled={isDeletingAll}
+                    className="w-full h-12 bg-accent/50 border border-border rounded-xl pl-10 pr-10 text-sm text-foreground placeholder:text-muted-foreground/40 focus:outline-none focus:border-destructive transition-colors disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowDeletePassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-foreground p-1 cursor-pointer"
+                    tabIndex={-1}
+                    aria-label={showDeletePassword ? "Hide password" : "Show password"}
+                  >
+                    {showDeletePassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {deleteError && (
+                  <p className="text-[11px] font-medium text-destructive mt-2">{deleteError}</p>
+                )}
+              </div>
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={closeDeleteAllModal}
+                  disabled={isDeletingAll}
+                  className="flex-1 py-3 rounded-xl font-bold text-sm bg-accent text-foreground hover:bg-accent/80 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isDeletingAll || !deletePassword}
+                  className="flex-1 py-3 rounded-xl font-bold text-sm bg-destructive text-white hover:bg-destructive/90 transition-all active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:active:scale-100"
+                >
+                  {isDeletingAll && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Delete All
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

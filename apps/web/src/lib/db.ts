@@ -489,6 +489,26 @@ class LuminaDBClient {
     this.notifyChange();
   }
 
+  /**
+   * Clears all local transaction records, decryption cache, and queued transaction outbox mutations
+   * while preserving categories, payment modes, and settings.
+   */
+  async clearTransactions(): Promise<void> {
+    await this.init();
+    this.decryptionCache.clear();
+
+    if (this.sqliteDB) {
+      await this.sqliteDB.run(`DELETE FROM transactions`);
+      await this.sqliteDB.run(`DELETE FROM outbox WHERE entity_type = 'transaction'`);
+      await this.sqliteDB.run(`DELETE FROM sync_meta WHERE entity_type = 'transaction'`);
+    } else if (this.dexieDB) {
+      await this.dexieDB.transactions.clear();
+      await this.dexieDB.outbox.where("entity_type").equals("transaction").delete();
+      await this.dexieDB.sync_meta.delete("transaction");
+    }
+    this.notifyChange();
+  }
+
   private async decryptDexieTransaction(item: any): Promise<any> {
     const id = item.id || item._id;
     const stamp = `${this.secretKey}:${toEpochMs(item.updated_at)}`;

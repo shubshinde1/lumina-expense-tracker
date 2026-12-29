@@ -148,7 +148,12 @@ export class OutboxSyncEngine {
         else if (method === "delete") response = await api.delete(endpoint, { headers });
         else throw new Error(`Unsupported custom method: ${method}`);
       } else if (operation === "create") {
-        response = await api.post(route, payload, { headers });
+        // Settings is a singleton endpoint backed by PUT /api/auth/settings
+        if (entity_type === "setting") {
+          response = await api.put(route, payload, { headers });
+        } else {
+          response = await api.post(route, payload, { headers });
+        }
       } else if (operation === "update") {
         if (entity_type === "setting") {
           response = await api.put(route, payload, { headers });

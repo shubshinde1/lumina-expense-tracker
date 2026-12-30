@@ -11,7 +11,7 @@ import { useThemeStore } from "@/stores/useThemeStore";
 import api from "@/lib/api";
 import { toLocalDateTimeLocal, fromLocalDateTimeLocal } from "@/lib/dateUtils";
 import { Geolocation } from "@capacitor/geolocation";
-import { useLiveTransactions, useLiveTable, updateLocalEntity } from "@/hooks/useLocalDB";
+import { useSingleTransaction, useLiveTable, updateLocalEntity } from "@/hooks/useLocalDB";
 import { getEntityId } from "@/lib/entityUtils";
 import { toast } from "sonner";
 
@@ -51,12 +51,9 @@ function EditContent() {
     }
   }, [user, router, isMounted]);
 
-  const { transactions, loading: txLoading } = useLiveTransactions();
+  const { transaction, loading: isLoadingTx } = useSingleTransaction(id);
   const { items: categories, loading: isLoadingCats } = useLiveTable('categories');
   const { items: paymentModes = [], loading: isLoadingPayModes } = useLiveTable('payment_modes');
-
-  const transaction = transactions.find(t => t.id === id || t.server_id === id || t._id === id);
-  const isLoadingTx = txLoading;
 
   // Only fetch current GPS if the loaded transaction does NOT already have a saved location
   useEffect(() => {
@@ -135,7 +132,7 @@ function EditContent() {
 
     try {
       setIsSaving(true);
-      await updateLocalEntity('transaction', id!, {
+      await updateLocalEntity('transaction', transaction?.id || id!, {
         type,
         amount: finalAmount,
         description,

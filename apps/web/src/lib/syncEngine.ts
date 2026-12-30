@@ -1,6 +1,7 @@
 import api from "./api";
+import { getAccessToken } from "./authToken";
 import { luminaDB } from "./db";
-import { safeJsonParse, toEpochMs } from "./entityUtils";
+import { toEpochMs } from "./entityUtils";
 
 const ENTITY_ROUTES: Record<string, string> = {
   transaction: "/transactions",
@@ -69,9 +70,7 @@ export function sortOutbox(items: any[]): any[] {
 }
 
 function hasActiveAuthToken(): boolean {
-  if (typeof window === "undefined") return false;
-  const cached = safeJsonParse<{ token?: string } | null>(localStorage.getItem("lumina_user"), null);
-  return Boolean(cached?.token);
+  return Boolean(getAccessToken());
 }
 
 export class OutboxSyncEngine {

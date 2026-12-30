@@ -28,8 +28,9 @@ public class MainActivity extends BridgeActivity {
         SmsReceiver.setMainActivity(this);
 
         Intent intent = getIntent();
-        if (intent != null && intent.hasExtra("route")) {
-            launchRoute = intent.getStringExtra("route");
+        String resolvedRoute = extractRouteFromIntent(intent);
+        if (resolvedRoute != null) {
+            launchRoute = resolvedRoute;
         }
 
         boolean hasSms = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
@@ -59,11 +60,26 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.hasExtra("route")) {
-            String route = intent.getStringExtra("route");
+        String route = extractRouteFromIntent(intent);
+        if (route != null) {
             launchRoute = route;
             triggerRouteNavigation(route);
         }
+    }
+
+    private String extractRouteFromIntent(Intent intent) {
+        if (intent == null) return null;
+        if (intent.hasExtra("route")) {
+            return intent.getStringExtra("route");
+        }
+        // Share Sheet target: Share receipt text from GPay/PhonePe/Swiggy/Zomato -> Wealthy
+        if (Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType())) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (sharedText != null && !sharedText.trim().isEmpty()) {
+                return "/dashboard/add?sms=" + android.net.Uri.encode(sharedText.trim());
+            }
+        }
+        return null;
     }
 
     @Override

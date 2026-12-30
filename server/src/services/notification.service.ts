@@ -6,6 +6,11 @@ export const getNotifications = async (userId: string) => {
   return Notification.find({ user: userId }).sort({ createdAt: -1 }).limit(50);
 };
 
+export const getUnreadCount = async (userId: string) => {
+  const unreadCount = await Notification.countDocuments({ user: userId, isRead: false });
+  return { unreadCount };
+};
+
 export const markAsRead = async (userId: string, rawId: string) => {
   const id = assertObjectId(rawId, "notification ID");
   const notification = await Notification.findOneAndUpdate(

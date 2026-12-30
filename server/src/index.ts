@@ -33,7 +33,15 @@ app.use(
       return callback(new Error("Origin not allowed by CORS"));
     },
     credentials: true,
-    allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key", "X-Request-Id"],
+    maxAge: 86400, // Cache CORS preflight for 24h to cut OPTIONS traffic in half
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "Idempotency-Key",
+      "X-Request-Id",
+      "X-Client-Type",
+      "X-Requested-With",
+    ],
     exposedHeaders: ["X-Request-Id", "Idempotency-Replayed"],
   })
 );

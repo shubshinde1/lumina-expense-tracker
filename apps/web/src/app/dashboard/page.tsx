@@ -1,22 +1,25 @@
 'use client';
 
-import { ArrowUpRight, ArrowDownRight, Wallet, Loader2, ChevronRight, TrendingDown, TrendingUp, Plus, PieChart, LayoutList, MapPin, Settings, CloudOff } from "lucide-react";
+import { ArrowUpRight, ArrowDownRight, Wallet, Loader2, Plus, PieChart, LayoutList, MapPin, Eye, EyeOff, Zap } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import Link from "next/link";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useThemeStore } from "@/stores/useThemeStore";
+import { usePrivacyStore } from "@/stores/usePrivacyStore";
 import { useRouter } from "next/navigation";
 import { getTodayIST, formatDateIST } from "@/lib/dateUtils";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
-import { useLiveTransactions, useLiveTable, createLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
+import { useDashboardStats, useLiveTable, createLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
+import { getAccessToken } from "@/lib/authToken";
 import { getEntityId, isCapacitorNative } from "@/lib/entityUtils";
+import { hapticLight, hapticSuccess } from "@/lib/haptics";
+import { loadWidgetTemplates, DEFAULT_WIDGET_TEMPLATES, type WidgetTemplateConfig } from "@/lib/widgetTemplates";
+import QuickLogSheet from "@/components/QuickLogSheet";
+import { DashboardSkeleton } from "@/components/Skeletons";
 
-const TEMPLATES = [
-  { label: "☕ Coffee", amount: 50, description: "Coffee", type: "expense", categoryKeyword: "Food" },
-  { label: "🚇 Metro", amount: 30, description: "Metro travel", type: "expense", categoryKeyword: "Transport" },
-  { label: "🛒 Groceries", amount: 500, description: "Groceries", type: "expense", categoryKeyword: "Groceries" },
+const EXTRA_TEMPLATES = [
   { label: "🍔 Food", amount: 200, description: "Lunch/Dinner", type: "expense", categoryKeyword: "Food" },
   { label: "🍿 Movie", amount: 350, description: "Movie ticket", type: "expense", categoryKeyword: "Entertainment" },
   { label: "⛽ Fuel", amount: 1000, description: "Fuel refuel", type: "expense", categoryKeyword: "Transport" }
@@ -26,20 +29,35 @@ export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
   const router = useRouter();
   const { radius } = useThemeStore();
+  const { masked, toggle: togglePrivacy } = usePrivacyStore();
   const pillRoundness = radius === 0 ? "rounded-none" : "rounded-full";
   const [isMounted, setIsMounted] = useState(false);
+  const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [widgetTemplates, setWidgetTemplates] = useState<WidgetTemplateConfig[]>(DEFAULT_WIDGET_TEMPLATES);
 
-  const { transactions, loading: txLoading } = useLiveTransactions();
+  useEffect(() => {
+    setWidgetTemplates(loadWidgetTemplates());
+  }, []);
+
+  const quickTemplates = [
+    ...widgetTemplates.map((t) => ({
+      label: t.emoji ? `${t.emoji} ${t.label}` : t.label,
+      amount: t.amount,
+      description: t.label,
+      type: "expense",
+      categoryKeyword: t.categoryKeyword,
+      paymentMode: t.paymentMode,
+    })),
+    ...EXTRA_TEMPLATES.map((t) => ({ ...t, paymentMode: "UPI" })),
+  ];
+
+  const { balance, income, expense, recentTransactions: rawRecent, loading: txLoading } = useDashboardStats(6);
   const { items: categories, loading: catLoading } = useLiveTable('categories');
   const isLoading = txLoading || catLoading;
   const error = null;
   const [isQuickLogging, setIsQuickLogging] = useState(false);
 
-  // Compute stats in-memory from local database
-  const balance = transactions.reduce((acc, t) => t.type === 'income' ? acc + t.amount : acc - t.amount, 0);
-  const income = transactions.reduce((acc, t) => t.type === 'income' ? acc + t.amount : acc, 0);
-  const expense = transactions.reduce((acc, t) => t.type === 'expense' ? acc + t.amount : acc, 0);
-  const recentTransactions = transactions.slice(0, 5).map(tx => {
+  const recentTransactions = rawRecent.map(tx => {
     const catRef = tx.category;
     let matchedCategory = null;
     if (typeof catRef === 'string') {
@@ -62,7 +80,7 @@ export default function DashboardPage() {
 
   const data = { balance, income, expense, recentTransactions };
 
-  const handleQuickLog = async (clip: { label: string; amount: number; description: string; type: string; categoryKeyword: string }) => {
+  const handleQuickLog = async (clip: { label: string; amount: number; description: string; type: string; categoryKeyword: string; paymentMode?: string }) => {
     const match = (categories || []).find((c: any) => 
       c.name.toLowerCase().includes(clip.categoryKeyword.toLowerCase()) ||
       clip.categoryKeyword.toLowerCase().includes(c.name.toLowerCase())
@@ -82,8 +100,9 @@ export default function DashboardPage() {
         date: new Date().toISOString(),
         category: getEntityId(match),
         subcategory: match.subcategories && match.subcategories.length > 0 ? getEntityId(match.subcategories[0]) : undefined,
-        paymentMode: "UPI"
+        paymentMode: clip.paymentMode || "UPI"
       });
+      hapticSuccess();
       toast.success(`Logged: ${clip.description} - ₹${clip.amount}`);
     } catch (e) {
       toast.error("Failed to log transaction");
@@ -109,12 +128,16 @@ export default function DashboardPage() {
           
           const { getApiBaseUrl } = await import('@/lib/apiBase');
 
-          await LuminaBridge.saveUserSession({
-            token: user.token,
-            email: user.email,
-            apiUrl: getApiBaseUrl()
-          });
-          console.log("✅ Synced active auth session to native storage from Dashboard");
+          const token = getAccessToken();
+          if (token) {
+            await LuminaBridge.saveUserSession({
+              token,
+              email: user.email,
+              apiUrl: getApiBaseUrl(),
+              smsParserActive: user.settings?.smsParserActive !== false,
+            });
+            console.log("✅ Synced active auth session to native storage from Dashboard");
+          }
         }
       } catch (err) {
         console.warn("⚠️ Failed to sync session to native from Dashboard:", err);
@@ -150,12 +173,7 @@ export default function DashboardPage() {
   if (!isMounted || !user) return null;
   
   if (isLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen pb-20 gap-3">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-        <p className="text-xs text-muted-foreground uppercase ">Loading ledger…</p>
-      </div>
-    );
+    return <DashboardSkeleton />;
   }
 
   if (error) {
@@ -178,11 +196,24 @@ export default function DashboardPage() {
         
         <div className="relative space-y-3">
           <div>
-            <p className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground dark:text-white/40 mb-3 ml-1">Total Liquidity</p>
+            <div className="flex items-center justify-between mb-3 ml-1">
+              <p className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground dark:text-white/40">Total Liquidity</p>
+              <button
+                type="button"
+                onClick={() => {
+                  hapticLight();
+                  togglePrivacy();
+                }}
+                className="w-9 h-9 rounded-xl bg-muted/50 border border-border/50 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors active:scale-95"
+                title={masked ? "Show amounts" : "Hide amounts"}
+              >
+                {masked ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="text-2xl font-light text-muted-foreground/60 dark:text-white/50">₹</span>
               <h2 className="text-5xl md:text-6xl font-heading font-black tracking-tighter text-foreground dark:text-white">
-                {balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                {masked ? "••••••" : balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </h2>
             </div>
           </div>
@@ -196,7 +227,7 @@ export default function DashboardPage() {
                 <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground dark:text-white/30">Inflow</span>
               </div>
               <p className="text-lg font-heading font-bold tracking-tight text-primary">
-                ₹{income.toLocaleString('en-IN')}
+                {masked ? "₹••••" : `₹${income.toLocaleString('en-IN')}`}
               </p>
             </div>
             <div className="bg-muted/40 border border-border/50 dark:bg-white/[0.04] dark:border-white/5 rounded-3xl p-5 hover:bg-muted/60 dark:hover:bg-white/[0.08] transition-colors group">
@@ -207,7 +238,7 @@ export default function DashboardPage() {
                 <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground dark:text-white/30">Outflow</span>
               </div>
               <p className="text-lg font-heading font-bold tracking-tight text-destructive">
-                ₹{expense.toLocaleString('en-IN')}
+                {masked ? "₹••••" : `₹${expense.toLocaleString('en-IN')}`}
               </p>
             </div>
           </div>
@@ -223,7 +254,7 @@ export default function DashboardPage() {
           )}
         </div>
         <div className="flex items-center gap-2 overflow-x-auto py-1 -mx-6 px-6 no-scrollbar scroll-smooth">
-          {TEMPLATES.map((clip) => (
+          {quickTemplates.map((clip) => (
             <button
               key={clip.label}
               type="button"
@@ -240,12 +271,19 @@ export default function DashboardPage() {
 
       {/* Action Hub */}
       <div className="grid grid-cols-3 gap-3">
-         <Link href="/dashboard/add" className="flex flex-col items-center justify-center p-5 rounded-3xl bg-card border border-border hover:bg-accent/50 transition-all group shadow-sm active:scale-95">
+         <button
+           type="button"
+           onClick={() => {
+             hapticLight();
+             setQuickSheetOpen(true);
+           }}
+           className="flex flex-col items-center justify-center p-5 rounded-3xl bg-card border border-border hover:bg-accent/50 transition-all group shadow-sm active:scale-95 cursor-pointer"
+         >
             <div className="w-12 h-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-3 group-hover:rotate-12 transition-transform shadow-inner">
-               <Plus className="w-6 h-6" />
+               <Zap className="w-6 h-6" />
             </div>
-            <span className="text-[10px] font-black uppercase tracking-tighter text-muted-foreground">Add New</span>
-         </Link>
+            <span className="text-[10px] font-black uppercase tracking-tighter text-muted-foreground">Quick Log</span>
+         </button>
          <Link href="/dashboard/analytics" className="flex flex-col items-center justify-center p-5 rounded-3xl bg-card border border-border hover:bg-accent/50 transition-all group shadow-sm active:scale-95">
             <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center mb-3 group-hover:rotate-12 transition-transform shadow-inner">
                <PieChart className="w-6 h-6" />
@@ -304,7 +342,9 @@ export default function DashboardPage() {
               </div>
               <div className="text-right">
                 <p className={`font-bold font-heading text-sm ${tx.type === 'income' ? 'text-primary' : 'text-foreground'}`}>
-                  {tx.type === 'income' ? '+' : '-'}₹{tx.amount.toLocaleString()}
+                  {masked
+                    ? `${tx.type === 'income' ? '+' : '-'}₹•••`
+                    : `${tx.type === 'income' ? '+' : '-'}₹${tx.amount.toLocaleString()}`}
                 </p>
                 <div className="flex items-center justify-end gap-1 mt-0.5">
                   <OfflineBadge status={tx.sync_status} clientMutationId={tx.client_mutation_id} />
@@ -320,6 +360,8 @@ export default function DashboardPage() {
           )})}
         </div>
       </div>
+
+      <QuickLogSheet open={quickSheetOpen} onClose={() => setQuickSheetOpen(false)} />
     </div>
   );
 }

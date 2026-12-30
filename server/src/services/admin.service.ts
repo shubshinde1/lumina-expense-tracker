@@ -7,6 +7,7 @@ import { Notification } from "../models/Notification";
 import { ProcessedMutation } from "../models/ProcessedMutation";
 import { Otp } from "../models/Otp";
 import { sendBroadcastEmail } from "../utils/mailer";
+import { publishNotification } from "./notificationHub";
 import { buildDateRangeFilter, resolveTimezone } from "../utils/dateUtils";
 import { BadRequestError, NotFoundError } from "../utils/errors";
 import {
@@ -383,7 +384,10 @@ export const sendBroadcast = async (body: {
       type: "system",
       actionUrl: "/dashboard",
     }));
-    await Notification.insertMany(systemNotifications);
+    const created = await Notification.insertMany(systemNotifications);
+    created.forEach((doc) => {
+      publishNotification(doc.user.toString(), doc);
+    });
   }
 
   return { message: `Broadcast sent to ${emails.length} users successfully` };

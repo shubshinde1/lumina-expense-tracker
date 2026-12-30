@@ -80,12 +80,7 @@ class SmsReceiver : BroadcastReceiver() {
                 continue
             }
 
-            try {
-                TransactionNotifier.notify(context, parsed)
-            } catch (e: Exception) {
-                Log.e("LuminaSmsReceiver", "Failed to post transaction notification", e)
-            }
-
+            val tempId = UUID.randomUUID().toString()
             // Persist to shared SQLCipher DB (never close the singleton helper DB handle!)
             try {
                 val helper = LuminaDatabaseHelper.getInstance(context)
@@ -97,7 +92,12 @@ class SmsReceiver : BroadcastReceiver() {
                     continue
                 }
 
-                val tempId = UUID.randomUUID().toString()
+                try {
+                    TransactionNotifier.notify(context, parsed, tempId)
+                } catch (e: Exception) {
+                    Log.e("LuminaSmsReceiver", "Failed to post transaction notification", e)
+                }
+
                 val mutationId = UUID.randomUUID().toString()
 
                 val resolvedCategory = resolveCategoryAndSubId(db, parsed.category, parsed.subcategory)
@@ -163,6 +163,10 @@ class SmsReceiver : BroadcastReceiver() {
                     ExistingWorkPolicy.KEEP,
                     syncRequest
                 )
+
+                // Immediately refresh all home-screen widgets with live totals & recent SMS entry
+                LuminaWidgetHelper.recomputeTotalsFromDb(context)
+                LuminaWidgetHelper.refreshAllWidgets(context)
             } catch (e: Exception) {
                 Log.e("LuminaSmsReceiver", "Failed to write SMS transaction to local SQLite DB", e)
             }

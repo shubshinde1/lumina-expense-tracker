@@ -1,18 +1,20 @@
 'use client';
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Trash2, Edit2, ArrowDownRight, ArrowUpRight, SearchX, MapPin, Banknote, QrCode, Building2, CreditCard, RotateCcw, Search, X, Download, CloudOff } from "lucide-react";
-import api from "@/lib/api";
+import { Loader2, Trash2, Edit2, SearchX, MapPin, Banknote, QrCode, Building2, CreditCard, Search, X, Download, CheckSquare, Square, SlidersHorizontal } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { useThemeStore } from "@/stores/useThemeStore";
-import { formatDateIST, formatTimeIST, getDateKeyIST, getTodayIST, getYesterdayIST, matchesTimeFilterIST } from "@/lib/dateUtils";
+import { usePrivacyStore } from "@/stores/usePrivacyStore";
+import { formatDateIST, formatTimeIST, getDateKeyIST, getTodayIST, getYesterdayIST } from "@/lib/dateUtils";
 import HorizontalDateSelector from "@/components/HorizontalDateSelector";
-import { useLiveTransactions, useLiveTable, deleteLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
+import { usePaginatedTransactions, useLiveTable, deleteLocalEntity, updateLocalEntity, OfflineBadge } from "@/hooks/useLocalDB";
+import { luminaDB } from "@/lib/db";
 import { useHeaderStore } from "@/stores/useHeaderStore";
 import { getEntityId } from "@/lib/entityUtils";
 import { exportTransactionsToCSV, exportTransactionsToExcel } from "@/lib/exportUtils";
+import { hapticLight, hapticSuccess } from "@/lib/haptics";
+import { HistorySkeleton } from "@/components/Skeletons";
 
 function groupByDate(transactions: any[]) {
   const groupsMap = new Map<string, any[]>();
@@ -41,10 +43,24 @@ function groupByDate(transactions: any[]) {
 export default function HistoryPage() {
   const router = useRouter();
   const { radius } = useThemeStore();
+  const { masked } = usePrivacyStore();
   const pillRoundness = radius === 0 ? "rounded-none" : "rounded-full";
   
   const [filter, setFilter] = useState<'all' | 'income' | 'expense'>('all');
   const [timeFilter, setTimeFilter] = useState<'all' | 'week' | 'month' | 'quarter' | 'custom' | 'exact_date'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('');
+  const [paymentModeFilter, setPaymentModeFilter] = useState<string>('');
+  const [syncStatusFilter, setSyncStatusFilter] = useState<'all' | 'pending' | 'failed' | 'synced'>('all');
+  const [sortBy, setSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  // Multi-select bulk edit state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkCategoryValue, setBulkCategoryValue] = useState('');
+  const [bulkModeValue, setBulkModeValue] = useState('');
+
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
@@ -79,47 +95,44 @@ export default function HistoryPage() {
   // Reset page on filter changes
   useEffect(() => {
     setPage(1);
-  }, [filter, timeFilter, selectedDate, customStart, customEnd, debouncedSearch]);
+  }, [filter, timeFilter, selectedDate, customStart, customEnd, debouncedSearch, categoryFilter, paymentModeFilter, syncStatusFilter, sortBy]);
 
-  const { transactions: allTransactions, loading: txLoading } = useLiveTransactions();
-  const { items: categories, loading: catLoading } = useLiveTable('categories');
-  const isLoading = txLoading || catLoading;
-
-  // Filter in-memory
-  const filteredTransactions = allTransactions.filter(tx => {
-    if (filter !== 'all' && tx.type !== filter) return false;
-
-    if (debouncedSearch.trim()) {
-      const s = debouncedSearch.toLowerCase().trim();
-      const matchDesc = (tx.description || '').toLowerCase().includes(s);
-      const matchMode = (tx.paymentMode || '').toLowerCase().includes(s);
-      const matchLoc = tx.location?.address && tx.location.address.toLowerCase().includes(s);
-      if (!matchDesc && !matchMode && !matchLoc) return false;
-    }
-
-    return matchesTimeFilterIST(tx.date, timeFilter, {
-      selectedDate,
-      customStart,
-      customEnd,
-    });
+  const PAGE_SIZE = 15;
+  const {
+    items: paginatedTransactions,
+    totalCount,
+    totalBalance,
+    hasMore,
+    loading: txLoading,
+  } = usePaginatedTransactions({
+    type: filter,
+    timeFilter,
+    selectedDate,
+    customStart,
+    customEnd,
+    search: debouncedSearch,
+    categoryId: categoryFilter,
+    paymentMode: paymentModeFilter,
+    syncStatus: syncStatusFilter,
+    sortBy,
+    limit: page * PAGE_SIZE,
+    offset: 0,
   });
-
-  const totalCount = filteredTransactions.length;
-  const totalBalance = filteredTransactions.reduce((acc, t) => t.type === 'income' ? acc + t.amount : acc - t.amount, 0);
+  const { items: categories, loading: catLoading } = useLiveTable('categories');
+  const { items: paymentModes = [] } = useLiveTable('payment_modes');
+  const isLoading = txLoading || catLoading;
 
   const { setExtraTitle } = useHeaderStore();
 
   useEffect(() => {
-    const formattedBalance = `${totalBalance >= 0 ? '+' : ''}₹${Math.abs(totalBalance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+    const formattedBalance = masked
+      ? '₹••••'
+      : `${totalBalance >= 0 ? '+' : ''}₹${Math.abs(totalBalance).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
     setExtraTitle(` | ${totalCount} transactions | ${formattedBalance}`);
     return () => {
       setExtraTitle('');
     };
-  }, [totalCount, totalBalance, setExtraTitle]);
-
-  const PAGE_SIZE = 15;
-  const paginatedTransactions = filteredTransactions.slice(0, page * PAGE_SIZE);
-  const hasMore = paginatedTransactions.length < filteredTransactions.length;
+  }, [totalCount, totalBalance, masked, setExtraTitle]);
 
   const mappedTransactions = paginatedTransactions.map(tx => {
     const catRef = tx.category;
@@ -187,8 +200,22 @@ export default function HistoryPage() {
   const handleExport = async (format: 'csv' | 'excel') => {
     try {
       setExporting(true);
-      // Export from unified local ledger so offline/pending entries are included accurately
-      const list = filteredTransactions.map((tx) => {
+      // Fetch full filtered set on-demand only when exporting
+      const { items: exportRows } = await luminaDB.queryTransactions({
+        type: filter,
+        timeFilter,
+        selectedDate,
+        customStart,
+        customEnd,
+        search: debouncedSearch,
+        categoryId: categoryFilter,
+        paymentMode: paymentModeFilter,
+        syncStatus: syncStatusFilter,
+        sortBy,
+        limit: Number.MAX_SAFE_INTEGER,
+        offset: 0,
+      });
+      const list = exportRows.map((tx) => {
         const catRef = tx.category;
         const matchedCategory =
           typeof catRef === 'string'
@@ -218,13 +245,82 @@ export default function HistoryPage() {
     setPage(1);
   };
 
+  const toggleSelected = (id: string) => {
+    hapticLight();
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setBulkCategoryValue('');
+    setBulkModeValue('');
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    try {
+      setBulkBusy(true);
+      for (const id of selectedIds) {
+        await deleteLocalEntity('transaction', id);
+      }
+      hapticSuccess();
+      toast.success(`Deleted ${selectedIds.size} transaction${selectedIds.size > 1 ? 's' : ''}`);
+      exitSelectMode();
+    } catch {
+      toast.error("Bulk delete failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkApplyCategory = async (catId: string) => {
+    if (!catId || selectedIds.size === 0) return;
+    try {
+      setBulkBusy(true);
+      for (const id of selectedIds) {
+        await updateLocalEntity('transaction', id, { category: catId, subcategory: undefined });
+      }
+      hapticSuccess();
+      toast.success(`Updated category for ${selectedIds.size} item${selectedIds.size > 1 ? 's' : ''}`);
+      exitSelectMode();
+    } catch {
+      toast.error("Bulk category update failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkApplyMode = async (mode: string) => {
+    if (!mode || selectedIds.size === 0) return;
+    try {
+      setBulkBusy(true);
+      for (const id of selectedIds) {
+        await updateLocalEntity('transaction', id, { paymentMode: mode, subPaymentMode: undefined });
+      }
+      hapticSuccess();
+      toast.success(`Updated payment mode for ${selectedIds.size} item${selectedIds.size > 1 ? 's' : ''}`);
+      exitSelectMode();
+    } catch {
+      toast.error("Bulk payment mode update failed");
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const activeExtraFilterCount =
+    (categoryFilter ? 1 : 0) +
+    (paymentModeFilter ? 1 : 0) +
+    (syncStatusFilter !== 'all' ? 1 : 0) +
+    (sortBy !== 'date_desc' ? 1 : 0);
+
   if (isLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen pb-20 gap-3">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-        <p className="text-xs text-muted-foreground uppercase ">Fetching history…</p>
-      </div>
-    );
+    return <HistorySkeleton />;
   }
 
 
@@ -255,12 +351,50 @@ export default function HistoryPage() {
             )}
           </div>
 
+          {/* Multi-Select Bulk Edit Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              hapticLight();
+              if (selectMode) exitSelectMode();
+              else setSelectMode(true);
+            }}
+            className={`flex items-center gap-1.5 px-3 h-[42px] border rounded-xl text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+              selectMode
+                ? "bg-primary/15 border-primary/40 text-primary"
+                : "bg-card border-border text-muted-foreground hover:text-foreground"
+            }`}
+            title="Select multiple transactions"
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{selectMode ? "Done" : "Select"}</span>
+          </button>
+
+          {/* More Filters Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowMoreFilters((v) => !v)}
+            className={`relative flex items-center gap-1.5 px-3 h-[42px] border rounded-xl text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+              showMoreFilters || activeExtraFilterCount > 0
+                ? "bg-primary/15 border-primary/40 text-primary"
+                : "bg-card border-border text-muted-foreground hover:text-foreground"
+            }`}
+            title="Filter & Sort"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            {activeExtraFilterCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-primary text-black text-[9px] font-black leading-none">
+                {activeExtraFilterCount}
+              </span>
+            )}
+          </button>
+
           {/* Export Dropdown */}
           <div className="relative" ref={exportDropdownRef}>
             <button
               type="button"
               onClick={() => setIsExportDropdownOpen(!isExportDropdownOpen)}
-              disabled={exporting || filteredTransactions.length === 0}
+              disabled={exporting || totalCount === 0}
               className="flex items-center gap-1.5 px-3.5 h-[42px] bg-card border border-border rounded-xl text-xs font-semibold text-muted-foreground hover:text-foreground hover:bg-accent/40 transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
             >
               {exporting ? (
@@ -320,6 +454,70 @@ export default function HistoryPage() {
           </button>
         ))}
       </div>
+
+      {/* Extra Filter & Sort Panel */}
+      {(showMoreFilters || activeExtraFilterCount > 0) && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 p-3 bg-card border border-border rounded-2xl animate-in fade-in duration-200">
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="h-9 px-2.5 rounded-lg bg-accent/50 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+          >
+            <option value="">All Categories</option>
+            {(categories || []).map((c: any) => (
+              <option key={getEntityId(c)} value={getEntityId(c)}>{c.name}</option>
+            ))}
+          </select>
+
+          <select
+            value={paymentModeFilter}
+            onChange={(e) => setPaymentModeFilter(e.target.value)}
+            className="h-9 px-2.5 rounded-lg bg-accent/50 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+          >
+            <option value="">All Modes</option>
+            {(paymentModes.length > 0 ? paymentModes : [{ name: "UPI" }, { name: "Cash" }, { name: "Credit Card" }, { name: "Debit Card" }, { name: "Net Banking" }]).map((m: any) => (
+              <option key={m.id || m._id || m.name} value={m.name}>{m.name}</option>
+            ))}
+          </select>
+
+          <select
+            value={syncStatusFilter}
+            onChange={(e) => setSyncStatusFilter(e.target.value as any)}
+            className="h-9 px-2.5 rounded-lg bg-accent/50 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+          >
+            <option value="all">All Sync Status</option>
+            <option value="pending">Pending Sync</option>
+            <option value="failed">Failed Sync</option>
+            <option value="synced">Synced Only</option>
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as any)}
+            className="h-9 px-2.5 rounded-lg bg-accent/50 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+          >
+            <option value="date_desc">Newest First</option>
+            <option value="date_asc">Oldest First</option>
+            <option value="amount_desc">Highest Amount</option>
+            <option value="amount_asc">Lowest Amount</option>
+          </select>
+
+          {activeExtraFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setCategoryFilter('');
+                setPaymentModeFilter('');
+                setSyncStatusFilter('all');
+                setSortBy('date_desc');
+              }}
+              className="col-span-2 md:col-span-4 text-[10px] font-bold uppercase tracking-wider text-primary hover:underline text-right"
+            >
+              Reset extra filters
+            </button>
+          )}
+        </div>
+      )}
       
       {/* Time Filters */}
       <div className="flex gap-2 overflow-x-auto no-scrollbar whitespace-nowrap pb-1">
@@ -361,42 +559,119 @@ export default function HistoryPage() {
 
       {/* Summary strip moved to main header */}
 
-      {/* Grouped Transactions */}
-      {filteredTransactions.length === 0 ? (
+      {/* Grouped or Sorted Transactions */}
+      {totalCount === 0 ? (
         <div className="text-center py-16 flex flex-col items-center gap-3">
           <SearchX className="w-10 h-10 text-muted-foreground/30" />
           <p className="text-sm font-medium text-muted-foreground">No transactions found</p>
         </div>
       ) : (
         <div className="space-y-3">
-          {grouped.map(({ dateLabel, txs }) => (
-            <div key={dateLabel}>
-              <p className="text-[11px] font-bold uppercase text-muted-foreground mb-2 px-1">{dateLabel}</p>
-              <div className="bg-card rounded-[24px] overflow-hidden border border-border/80 dark:border-zinc-800/40 shadow-sm">
-                {txs.map((tx: any) => {
-                  const txId = getEntityId(tx);
-                  const subCategoryName = tx.subcategory && tx.category?.subcategories 
-                    ? tx.category.subcategories.find((s: any) => getEntityId(s) === tx.subcategory)?.name 
-                    : null;
+          {sortBy === 'date_desc' ? (
+            grouped.map(({ dateLabel, txs }) => (
+              <div key={dateLabel}>
+                <p className="text-[11px] font-bold uppercase text-muted-foreground mb-2 px-1">{dateLabel}</p>
+                <div className="bg-card rounded-[24px] overflow-hidden border border-border/80 dark:border-zinc-800/40 shadow-sm">
+                  {txs.map((tx: any) => {
+                    const txId = getEntityId(tx);
+                    const subCategoryName = tx.subcategory && tx.category?.subcategories 
+                      ? tx.category.subcategories.find((s: any) => getEntityId(s) === tx.subcategory)?.name 
+                      : null;
 
-                  return (
-                    <SwipeableTxCard 
-                      key={txId} 
-                      tx={tx} 
-                      subCategoryName={subCategoryName} 
-                      onEdit={() => router.push(`/dashboard/edit?id=${txId}`)}
-                      onDelete={() => setDeleteConfirmId(txId)}
-                    />
-                  );
-                })}
+                    return (
+                      <SwipeableTxCard 
+                        key={txId} 
+                        tx={tx} 
+                        masked={masked}
+                        selectMode={selectMode}
+                        selected={selectedIds.has(txId)}
+                        onToggleSelect={() => toggleSelected(txId)}
+                        subCategoryName={subCategoryName} 
+                        onEdit={() => router.push(`/dashboard/edit?id=${txId}`)}
+                        onDelete={() => setDeleteConfirmId(txId)}
+                      />
+                    );
+                  })}
+                </div>
               </div>
+            ))
+          ) : (
+            <div className="bg-card rounded-[24px] overflow-hidden border border-border/80 dark:border-zinc-800/40 shadow-sm">
+              {mappedTransactions.map((tx: any) => {
+                const txId = getEntityId(tx);
+                const subCategoryName = tx.subcategory && tx.category?.subcategories 
+                  ? tx.category.subcategories.find((s: any) => getEntityId(s) === tx.subcategory)?.name 
+                  : null;
+
+                return (
+                  <SwipeableTxCard 
+                    key={txId} 
+                    tx={tx} 
+                    masked={masked}
+                    selectMode={selectMode}
+                    selected={selectedIds.has(txId)}
+                    onToggleSelect={() => toggleSelected(txId)}
+                    subCategoryName={subCategoryName} 
+                    onEdit={() => router.push(`/dashboard/edit?id=${txId}`)}
+                    onDelete={() => setDeleteConfirmId(txId)}
+                  />
+                );
+              })}
             </div>
-          ))}
+          )}
           
 
-          {!hasMore && filteredTransactions.length > 0 && (
+          {!hasMore && totalCount > 0 && (
             <p className="text-[10px] text-center text-muted-foreground uppercase py-4">End of transaction history</p>
           )}
+        </div>
+      )}
+
+      {/* Floating Bulk Edit Action Bar */}
+      {selectMode && selectedIds.size > 0 && (
+        <div className="fixed bottom-24 left-4 right-4 z-[85] max-w-md mx-auto bg-card/95 backdrop-blur-xl border border-primary/30 shadow-2xl rounded-2xl p-3 flex flex-wrap items-center gap-2 animate-in slide-in-from-bottom duration-200">
+          <span className="text-xs font-bold text-primary px-2 shrink-0">
+            {selectedIds.size} selected
+          </span>
+          <select
+            value={bulkCategoryValue}
+            disabled={bulkBusy}
+            onChange={(e) => {
+              const v = e.target.value;
+              setBulkCategoryValue(v);
+              handleBulkApplyCategory(v);
+            }}
+            className="flex-1 min-w-[110px] h-8 px-2 rounded-lg bg-accent border border-border/60 text-[11px] text-foreground"
+          >
+            <option value="">Set Category…</option>
+            {(categories || []).map((c: any) => (
+              <option key={getEntityId(c)} value={getEntityId(c)}>{c.name}</option>
+            ))}
+          </select>
+          <select
+            value={bulkModeValue}
+            disabled={bulkBusy}
+            onChange={(e) => {
+              const v = e.target.value;
+              setBulkModeValue(v);
+              handleBulkApplyMode(v);
+            }}
+            className="flex-1 min-w-[100px] h-8 px-2 rounded-lg bg-accent border border-border/60 text-[11px] text-foreground"
+          >
+            <option value="">Set Mode…</option>
+            {(paymentModes.length > 0 ? paymentModes : [{ name: "UPI" }, { name: "Cash" }, { name: "Credit Card" }, { name: "Debit Card" }]).map((m: any) => (
+              <option key={m.id || m._id || m.name} value={m.name}>{m.name}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={bulkBusy}
+            onClick={handleBulkDelete}
+            className="h-8 px-3 rounded-lg bg-destructive text-white text-[11px] font-bold flex items-center gap-1 active:scale-95 disabled:opacity-50"
+          >
+            {bulkBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
+            Delete
+          </button>
         </div>
       )}
 
@@ -437,18 +712,19 @@ export default function HistoryPage() {
   );
 }
 
-function SwipeableTxCard({ tx, subCategoryName, onEdit, onDelete }: any) {
+function SwipeableTxCard({ tx, subCategoryName, masked, selectMode, selected, onToggleSelect, onEdit, onDelete }: any) {
   const [dragX, setDragX] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [startX, setStartX] = useState(0);
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (selectMode) return;
     setStartX(e.touches[0].clientX - dragX);
     setIsDragging(true);
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!isDragging) return;
+    if (selectMode || !isDragging) return;
     const currentX = e.touches[0].clientX;
     const dx = currentX - startX;
     
@@ -458,6 +734,7 @@ function SwipeableTxCard({ tx, subCategoryName, onEdit, onDelete }: any) {
   };
 
   const handleTouchEnd = () => {
+    if (selectMode) return;
     setIsDragging(false);
     if (dragX < -70) {
       setDragX(-140);
@@ -467,6 +744,11 @@ function SwipeableTxCard({ tx, subCategoryName, onEdit, onDelete }: any) {
   };
 
   const handleCardClick = (e: React.MouseEvent) => {
+    if (selectMode) {
+      e.stopPropagation();
+      onToggleSelect();
+      return;
+    }
     if (dragX === -140) {
       e.stopPropagation();
       setDragX(0);
@@ -501,6 +783,11 @@ function SwipeableTxCard({ tx, subCategoryName, onEdit, onDelete }: any) {
         className="relative z-10 flex items-center justify-between p-4 bg-card group hover:bg-accent/40 md:py-3 cursor-grab active:cursor-grabbing w-full"
       >
         <div className="flex items-center gap-3 flex-1 min-w-0 pointer-events-none md:pointer-events-auto">
+          {selectMode && (
+            <div className="shrink-0 text-primary">
+              {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5 text-muted-foreground" />}
+            </div>
+          )}
           <div
             className="w-11 h-11 rounded-xl flex items-center justify-center border shrink-0"
             style={{
@@ -532,7 +819,9 @@ function SwipeableTxCard({ tx, subCategoryName, onEdit, onDelete }: any) {
         <div className="relative flex items-center shrink-0 pointer-events-none md:pointer-events-auto h-full">
           <div className="flex flex-col items-end transform transition-transform duration-300 md:group-hover:-translate-x-[90px]">
             <p className={`font-bold font-heading text-sm ${tx.type === 'income' ? 'text-primary' : 'text-destructive'}`}>
-              {tx.type === 'income' ? '+' : '-'}₹{tx.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              {masked
+                ? `${tx.type === 'income' ? '+' : '-'}₹•••`
+                : `${tx.type === 'income' ? '+' : '-'}₹${tx.amount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
             </p>
             {(() => {
               const mode = tx.paymentMode || 'UPI';

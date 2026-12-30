@@ -1,20 +1,20 @@
 'use client';
 
-import { useLiveTransactions, useLiveTable } from "@/hooks/useLocalDB";
-import { Loader2, PieChart as PieChartIcon, TrendingUp, TrendingDown, Calendar, Wallet, MapPin, Target, ChevronDown } from "lucide-react";
+import { useAnalyticsSummary, useMonthComparison, useLiveTable } from "@/hooks/useLocalDB";
+import { Loader2, PieChart as PieChartIcon, TrendingUp, TrendingDown, Calendar, Wallet, MapPin, Target, ChevronDown, ArrowUpRight, ArrowDownRight } from "lucide-react";
 import { useState, useEffect } from "react";
-import { formatDateIST, getDateKeyIST, matchesTimeFilterIST } from "@/lib/dateUtils";
-import { getEntityId } from "@/lib/entityUtils";
 import { 
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, 
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, 
-  AreaChart, Area 
+  XAxis, YAxis, AreaChart, Area 
 } from "recharts";
 import { useThemeStore } from "@/stores/useThemeStore";
+import { usePrivacyStore } from "@/stores/usePrivacyStore";
 import HorizontalDateSelector from "@/components/HorizontalDateSelector";
+import { AnalyticsSkeleton } from "@/components/Skeletons";
 
 export default function AnalyticsPage() {
   const { radius, accentColor } = useThemeStore();
+  const { masked } = usePrivacyStore();
   const pillRoundness = radius === 0 ? "rounded-none" : "rounded-full";
   const [timeFilter, setTimeFilter] = useState<'all' | 'week' | 'month' | 'quarter' | 'year' | 'custom' | 'exact_date'>('all');
   const [customStart, setCustomStart] = useState("");
@@ -25,115 +25,22 @@ export default function AnalyticsPage() {
 
   useEffect(() => setMounted(true), []);
 
-  const { transactions: rawTransactions, loading: txLoading } = useLiveTransactions();
   const { items: categories, loading: catLoading } = useLiveTable('categories');
-  const isLoading = txLoading || catLoading;
-
-  // Map category details
-  const transactions = rawTransactions.map(tx => {
-    const catRef = tx.category;
-    let matchedCategory = null;
-    if (typeof catRef === 'string') {
-      matchedCategory = (categories || []).find((c: any) => c.id === catRef || c.server_id === catRef || c._id === catRef);
-    } else if (typeof catRef === 'object' && catRef !== null) {
-      matchedCategory = {
-        id: getEntityId(catRef),
-        server_id: getEntityId(catRef),
-        name: catRef.name,
-        icon: catRef.icon,
-        color: catRef.color,
-        subcategories: catRef.subcategories || []
-      };
-    }
-    return {
-      ...tx,
-      category: matchedCategory || { name: 'Uncategorized', icon: 'wallet', color: '#9a9daa' }
-    };
+  const { summary, loading: summaryLoading } = useAnalyticsSummary({
+    timeFilter,
+    selectedDate,
+    customStart,
+    customEnd,
+    categories,
   });
+  const monthComparison = useMonthComparison(categories);
+  const isLoading = summaryLoading || catLoading;
 
   if (isLoading || !mounted) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-screen pb-20 gap-3">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-        <p className="text-xs text-muted-foreground uppercase ">crunching numbers…</p>
-      </div>
-    );
+    return <AnalyticsSkeleton />;
   }
 
-  // Formatting Date purely for grouping lines
-  const formatDateForGroup = (dateStr: string) => {
-    return formatDateIST(dateStr, { day: 'numeric', month: 'short' });
-  };
-
-  // Time Filtering in IST (shared helper ensures exact parity with History page)
-  const filterByTime = (tx: any) =>
-    matchesTimeFilterIST(tx.date, timeFilter, { selectedDate, customStart, customEnd });
-
-  const filteredData = (transactions || []).filter(filterByTime);
-  const distinctYears = new Set(filteredData.map((tx: any) => getDateKeyIST(tx.date).slice(0, 4)));
-  const showYearInLabel = distinctYears.size > 1;
-  
-  // Computations
-  let totalIncome = 0;
-  let totalExpense = 0;
-  
-  const categoryExpenses: Record<string, { value: number, color: string, subcategories: Record<string, number> }> = {};
-  const timelineDataMap: Record<string, { name: string, income: number, expense: number, dateMs: number }> = {};
-  const locationsMap: Record<string, number> = {};
-
-  filteredData.forEach((tx: any) => {
-    const amt = tx.amount;
-    const dateKey = getDateKeyIST(tx.date);
-    const dateLabel = showYearInLabel
-      ? formatDateIST(tx.date, { day: 'numeric', month: 'short', year: '2-digit' })
-      : formatDateForGroup(tx.date);
-    const dateMs = new Date(`${dateKey}T00:00:00+05:30`).getTime();
-
-    if (!timelineDataMap[dateKey]) {
-      timelineDataMap[dateKey] = { name: dateLabel, income: 0, expense: 0, dateMs };
-    }
-
-    if (tx.type === 'income') {
-      totalIncome += amt;
-      timelineDataMap[dateKey].income += amt;
-    } else {
-      totalExpense += amt;
-      timelineDataMap[dateKey].expense += amt;
-      
-      // Category aggregation
-      const catName = tx.category?.name || 'Other';
-      const catColor = tx.category?.color || '#ff716c';
-      if (!categoryExpenses[catName]) {
-        categoryExpenses[catName] = { value: 0, color: catColor, subcategories: {} };
-      }
-      categoryExpenses[catName].value += amt;
-
-      // Subcategory aggregation
-      const subCatId = tx.subcategory;
-      const subCat = (tx.category?.subcategories || []).find((s: any) => getEntityId(s) === subCatId);
-      const subCatName = subCat ? subCat.name : 'Uncategorized';
-      categoryExpenses[catName].subcategories[subCatName] = (categoryExpenses[catName].subcategories[subCatName] || 0) + amt;
-
-      // Location aggregation
-      if (tx.location && tx.location.address) {
-        const loc = tx.location.address.split(',')[0]; // simplify long addresses
-        locationsMap[loc] = (locationsMap[loc] || 0) + amt;
-      }
-    }
-  });
-
-  const netSavings = totalIncome - totalExpense;
-  const savingsRate = totalIncome > 0 ? ((netSavings / totalIncome) * 100).toFixed(1) : 0;
-
-  const pieData = Object.keys(categoryExpenses).map(key => ({
-    name: key, value: categoryExpenses[key].value, color: categoryExpenses[key].color
-  })).sort((a,b) => b.value - a.value);
-
-  const timelineData = Object.values(timelineDataMap).sort((a, b) => a.dateMs - b.dateMs);
-  
-  const topLocations = Object.keys(locationsMap)
-    .map(key => ({ name: key, amount: locationsMap[key] }))
-    .sort((a,b) => b.amount - a.amount).slice(0, 5);
+  const { totalIncome, totalExpense, netSavings, savingsRate, pieData, timelineData, topLocations } = summary;
 
   return (
     <div className="space-y-3 animate-in fade-in duration-500 overflow-hidden">
@@ -181,17 +88,17 @@ export default function AnalyticsPage() {
         <div className="grid grid-cols-2 divide-x divide-border/30 dark:divide-zinc-800/40">
           <div className="p-4.5 flex flex-col justify-center bg-card/30">
             <p className="text-[10px] uppercase text-muted-foreground font-bold mb-1 flex items-center gap-1.5"><TrendingUp className="w-3.5 h-3.5 text-primary"/> Income</p>
-            <h3 className="font-heading text-lg font-bold text-foreground">₹{totalIncome.toLocaleString('en-IN')}</h3>
+            <h3 className="font-heading text-lg font-bold text-foreground">{masked ? "₹••••" : `₹${totalIncome.toLocaleString('en-IN')}`}</h3>
           </div>
           <div className="p-4.5 flex flex-col justify-center bg-card/30">
             <p className="text-[10px] uppercase text-muted-foreground font-bold mb-1 flex items-center gap-1.5"><TrendingDown className="w-3.5 h-3.5 text-destructive"/> Expense</p>
-            <h3 className="font-heading text-lg font-bold text-foreground">₹{totalExpense.toLocaleString('en-IN')}</h3>
+            <h3 className="font-heading text-lg font-bold text-foreground">{masked ? "₹••••" : `₹${totalExpense.toLocaleString('en-IN')}`}</h3>
           </div>
         </div>
         <div className="grid grid-cols-2 divide-x divide-border/30 dark:divide-zinc-800/40">
           <div className="p-4.5 flex flex-col justify-center bg-card/30">
             <p className="text-[10px] uppercase text-muted-foreground font-bold mb-1 flex items-center gap-1.5"><Wallet className="w-3.5 h-3.5 text-emerald-400"/> Net Savings</p>
-            <h3 className={`font-heading text-lg font-bold ${netSavings >= 0 ? 'text-emerald-400' : 'text-destructive'}`}>₹{netSavings.toLocaleString('en-IN')}</h3>
+            <h3 className={`font-heading text-lg font-bold ${netSavings >= 0 ? 'text-emerald-400' : 'text-destructive'}`}>{masked ? "₹••••" : `₹${netSavings.toLocaleString('en-IN')}`}</h3>
           </div>
           <div className="p-4.5 flex flex-col justify-center relative overflow-hidden bg-card/30">
             <div className="absolute right-[-10px] bottom-[-10px] opacity-[0.02] text-foreground"><Target className="w-24 h-24"/></div>
@@ -200,6 +107,71 @@ export default function AnalyticsPage() {
           </div>
         </div>
       </div>
+
+      {/* Month-over-Month Comparison Card (computed from 2 cached rollup rows) */}
+      {monthComparison && (monthComparison.currentExpense > 0 || monthComparison.prevExpense > 0 || monthComparison.currentIncome > 0 || monthComparison.prevIncome > 0) && (
+        <section className="w-full rounded-3xl p-5 bg-card border border-border space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-heading text-xs font-bold uppercase tracking-widest text-muted-foreground">
+              Month vs Last Month
+            </h3>
+            <span className="text-[10px] font-mono text-muted-foreground/70">
+              {monthComparison.currentMonthKey} vs {monthComparison.prevMonthKey}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="p-3 rounded-2xl bg-accent/40 border border-border/40">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground mb-1">Spending</p>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-bold text-foreground">
+                  {masked ? "₹•••" : `₹${monthComparison.currentExpense.toLocaleString('en-IN')}`}
+                </span>
+                {monthComparison.expenseDeltaPct !== null ? (
+                  <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${monthComparison.expenseDeltaPct > 0 ? 'text-destructive' : 'text-primary'}`}>
+                    {monthComparison.expenseDeltaPct > 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                    {Math.abs(monthComparison.expenseDeltaPct)}%
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold text-muted-foreground">New</span>
+                )}
+              </div>
+            </div>
+            <div className="p-3 rounded-2xl bg-accent/40 border border-border/40">
+              <p className="text-[10px] uppercase font-bold text-muted-foreground mb-1">Income</p>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-sm font-bold text-foreground">
+                  {masked ? "₹•••" : `₹${monthComparison.currentIncome.toLocaleString('en-IN')}`}
+                </span>
+                {monthComparison.incomeDeltaPct !== null ? (
+                  <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${monthComparison.incomeDeltaPct >= 0 ? 'text-primary' : 'text-destructive'}`}>
+                    {monthComparison.incomeDeltaPct >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                    {Math.abs(monthComparison.incomeDeltaPct)}%
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold text-muted-foreground">New</span>
+                )}
+              </div>
+            </div>
+          </div>
+          {monthComparison.categoryChanges.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {monthComparison.categoryChanges.map((cat) => (
+                <div key={cat.name} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent/50 border border-border/40 text-[10px] font-semibold text-foreground">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: cat.color }} />
+                  <span>{cat.name}</span>
+                  {cat.deltaPct !== null ? (
+                    <span className={cat.deltaPct > 0 ? 'text-destructive font-bold' : 'text-primary font-bold'}>
+                      {cat.deltaPct > 0 ? `↑ ${cat.deltaPct}%` : `↓ ${Math.abs(cat.deltaPct)}%`}
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground font-bold">New</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Cash Flow Timeline */}
       {timelineData.length > 0 && (
@@ -267,7 +239,7 @@ export default function AnalyticsPage() {
                         <div className="w-2.5 h-2.5 rounded-full shrink-0 shadow-sm" style={{ backgroundColor: entry.color }}></div>
                         <span className="text-xs font-semibold text-foreground flex-1 truncate">{entry.name}</span>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-xs font-bold font-mono text-foreground/95">₹{entry.value.toLocaleString('en-IN', {maximumFractionDigits: 0})}</span>
+                          <span className="text-xs font-bold font-mono text-foreground/95">{masked ? "₹•••" : `₹${entry.value.toLocaleString('en-IN', {maximumFractionDigits: 0})}`}</span>
                           <span className="text-[10px] text-muted-foreground font-black">({percentage}%)</span>
                           <ChevronDown className={`w-3.5 h-3.5 text-muted-foreground/50 transition-transform duration-300 ${isExpanded ? 'rotate-180 text-primary' : ''}`} />
                         </div>
@@ -279,13 +251,13 @@ export default function AnalyticsPage() {
                     
                     {isExpanded && (
                       <div className="pl-8 pr-2 py-2 flex flex-col gap-2 border-l-2 ml-1.5 border-primary/20 animate-in slide-in-from-top-1 duration-300">
-                        {Object.entries(categoryExpenses[entry.name].subcategories)
+                        {Object.entries(entry.subcategories)
                           .sort((a, b) => b[1] - a[1])
                           .map(([subName, subVal]) => (
                           <div key={subName} className="flex justify-between items-center group/sub">
                             <span className="text-[10px] uppercase tracking-wider text-muted-foreground font-bold">{subName}</span>
                             <span className="text-[11px] font-mono font-medium text-foreground/70 group-hover/sub:text-primary transition-colors">
-                              ₹{subVal.toLocaleString('en-IN', {maximumFractionDigits: 0})}
+                              {masked ? "₹•••" : `₹${subVal.toLocaleString('en-IN', {maximumFractionDigits: 0})}`}
                             </span>
                           </div>
                         ))}
@@ -307,7 +279,7 @@ export default function AnalyticsPage() {
                 <div key={i}>
                   <div className="flex justify-between items-center mb-1.5">
                     <span className="text-xs text-foreground truncate max-w-[70%]">{loc.name}</span>
-                    <span className="text-[11px] font-bold text-muted-foreground font-mono">₹{loc.amount.toLocaleString('en-IN', {maximumFractionDigits: 0})}</span>
+                    <span className="text-[11px] font-bold text-muted-foreground font-mono">{masked ? "₹•••" : `₹${loc.amount.toLocaleString('en-IN', {maximumFractionDigits: 0})}`}</span>
                   </div>
                   <div className="w-full h-1.5 bg-accent rounded-full overflow-hidden">
                      <div className="h-full rounded-full" style={{ width: `${(loc.amount / topLocations[0].amount) * 100}%`, backgroundColor: accentColor }} />

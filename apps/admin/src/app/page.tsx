@@ -2,7 +2,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Lock, Mail, Key, ArrowLeft, RefreshCw } from "lucide-react";
-import { getAdminApiBaseUrl } from "@/lib/api";
+import { getAdminApiBaseUrl, setAdminAccessToken } from "@/lib/api";
 
 export default function AdminLogin() {
   const router = useRouter();
@@ -43,6 +43,7 @@ export default function AdminLogin() {
     try {
       const res = await fetch(`${getAdminApiBaseUrl()}/auth/login`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
@@ -62,7 +63,7 @@ export default function AdminLogin() {
         throw new Error("Unauthorized: Admin access required.");
       }
 
-      localStorage.setItem("admin_token", data.token);
+      setAdminAccessToken(data.accessToken || data.token);
       router.push("/dashboard");
     } catch (err: any) {
       setError(err.message);
@@ -77,6 +78,7 @@ export default function AdminLogin() {
     try {
       const res = await fetch(`${getAdminApiBaseUrl()}/auth/login/verify`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, otp: loginOtp }),
       });
@@ -88,7 +90,7 @@ export default function AdminLogin() {
         throw new Error("Unauthorized: Admin access required.");
       }
 
-      localStorage.setItem("admin_token", data.token);
+      setAdminAccessToken(data.accessToken || data.token);
       router.push("/dashboard");
     } catch (err: any) {
       setError(err.message);

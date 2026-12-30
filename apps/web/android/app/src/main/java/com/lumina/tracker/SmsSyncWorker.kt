@@ -56,13 +56,15 @@ class SmsSyncWorker(
     }
 
     override suspend fun doWork(): Result {
-        val token = SecurePrefs.getToken(applicationContext)
+        var token = SecurePrefs.getToken(applicationContext)
         val apiUrl = SecurePrefs.getApiUrl(applicationContext)
 
         if (token.isNullOrEmpty() || apiUrl.isNullOrEmpty()) {
             Log.w(TAG, "Missing encrypted session credentials. Skipping background sync.")
             return Result.success()
         }
+
+        var refreshedOnce = false
 
         try {
             val helper = LuminaDatabaseHelper.getInstance(applicationContext)
@@ -168,7 +170,77 @@ class SmsSyncWorker(
                         }
                     }
 
-                    val code = conn.responseCode
+                    var code = conn.responseCode
+                    if (code == 401 && !refreshedOnce) {
+                        val nextToken = tryRefreshNativeToken(apiUrl)
+                        if (!nextToken.isNullOrEmpty()) {
+                            token = nextToken
+                            refreshedOnce = true
+                            val retryConn = requestUrl.openConnection() as HttpURLConnection
+                            retryConn.requestMethod = method
+                            retryConn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                            retryConn.setRequestProperty("Accept", "application/json")
+                            retryConn.setRequestProperty("Authorization", "Bearer $token")
+                            retryConn.setRequestProperty("Idempotency-Key", mutationId)
+                            retryConn.setRequestProperty("X-Client-Type", "mobile")
+                            retryConn.connectTimeout = 15000
+                            retryConn.readTimeout = 15000
+                            if (method != "DELETE") {
+                                val bodyToSend = if (operation == "custom") {
+                                    JSONObject(payloadStr).optJSONObject("body")?.toString() ?: "{}"
+                                } else {
+                                    payloadStr
+                                }
+                                retryConn.doOutput = true
+                                retryConn.outputStream.use { os ->
+                                    os.write(bodyToSend.toByteArray(Charsets.UTF_8))
+                                }
+                            }
+                            code = retryConn.responseCode
+                            if (code == 200 || code == 201) {
+                                val responseText = retryConn.inputStream.bufferedReader().use(BufferedReader::readText)
+                                val resJson = JSONObject(responseText)
+                                val serverUpdatedAt = parseServerTimestamp(resJson)
+                                val serverId = resJson.optString("_id", "")
+                                    .ifEmpty { resJson.optString("id", "") }
+                                    .ifEmpty { resJson.optJSONObject("transaction")?.optString("_id", "") ?: "" }
+                                    .ifEmpty { resJson.optJSONObject("category")?.optString("_id", "") ?: "" }
+                                    .ifEmpty { resJson.optJSONObject("paymentMode")?.optString("_id", "") ?: "" }
+                                db.beginTransaction()
+                                try {
+                                    if (operation == "delete") {
+                                        db.delete(tableName, "id = ?", arrayOf(localId))
+                                    } else {
+                                        val resolvedServerId = if (serverId.isNotEmpty()) serverId else localId
+                                        db.update(
+                                            tableName,
+                                            ContentValues().apply {
+                                                put("server_id", resolvedServerId)
+                                                put("sync_status", "synced")
+                                                put("updated_at", serverUpdatedAt)
+                                            },
+                                            "id = ?",
+                                            arrayOf(localId)
+                                        )
+                                        if (resolvedServerId != localId && entityType != "setting") {
+                                            reconcileSqliteDependencies(db, localId, resolvedServerId)
+                                        }
+                                    }
+                                    db.delete("outbox", "client_mutation_id = ?", arrayOf(mutationId))
+                                    db.setTransactionSuccessful()
+                                } finally {
+                                    db.endTransaction()
+                                }
+                                continue
+                            } else if (code >= 500 || code == 429) {
+                                rollbackPending(db, tableName, localId, mutationId, retryCount + 1)
+                                return Result.retry()
+                            } else {
+                                markFailed(db, tableName, localId, mutationId, operation)
+                                continue
+                            }
+                        }
+                    }
                     if (code == 200 || code == 201) {
                         val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
                         val resJson = JSONObject(responseText)
@@ -222,6 +294,39 @@ class SmsSyncWorker(
         } catch (e: Exception) {
             Log.e(TAG, "Background outbox sync failed: ${e.message}", e)
             return Result.retry()
+        }
+    }
+
+    private fun tryRefreshNativeToken(apiUrl: String): String? {
+        val rt = SecurePrefs.getRefreshToken(applicationContext) ?: return null
+        if (rt.isBlank()) return null
+        return try {
+            val url = URL("$apiUrl/auth/refresh")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("X-Client-Type", "mobile")
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            conn.doOutput = true
+            val body = JSONObject().put("refreshToken", rt).toString()
+            conn.outputStream.use { os -> os.write(body.toByteArray(Charsets.UTF_8)) }
+
+            if (conn.responseCode == 200) {
+                val text = conn.inputStream.bufferedReader().use(BufferedReader::readText)
+                val json = JSONObject(text)
+                val nextAccess = json.optString("accessToken", "").ifEmpty { json.optString("token", "") }
+                val nextRefresh = json.optString("refreshToken", "")
+                if (nextAccess.isNotEmpty()) {
+                    SecurePrefs.setTokens(applicationContext, nextAccess, nextRefresh.ifEmpty { null })
+                    return nextAccess
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "Native background token refresh failed: ${e.message}")
+            null
         }
     }
 

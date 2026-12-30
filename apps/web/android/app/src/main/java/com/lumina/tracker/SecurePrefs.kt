@@ -11,6 +11,7 @@ object SecurePrefs {
     private const val SECURE_PREFS_NAME = "LuminaPrefsSecure"
     private const val LEGACY_PREFS_NAME = "LuminaPrefs"
     private const val KEY_TOKEN = "token"
+    private const val KEY_REFRESH_TOKEN = "refreshToken"
     private const val KEY_API_URL = "apiUrl"
     private const val KEY_EMAIL = "email"
     private const val KEY_DB_PASSCODE = "dbPasscode"
@@ -47,16 +48,20 @@ object SecurePrefs {
         token: String,
         email: String,
         apiUrl: String,
-        smsParserActive: Boolean = true
+        smsParserActive: Boolean = true,
+        refreshToken: String? = null
     ) {
         clearLegacyCredentials(context)
         val prefs = getEncryptedPrefs(context) ?: return
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_TOKEN, token)
             .putString(KEY_EMAIL, email)
             .putString(KEY_API_URL, apiUrl)
             .putBoolean(KEY_SMS_PARSER_ACTIVE, smsParserActive)
-            .apply()
+        if (!refreshToken.isNullOrEmpty()) {
+            editor.putString(KEY_REFRESH_TOKEN, refreshToken)
+        }
+        editor.apply()
     }
 
     @JvmStatic
@@ -65,6 +70,7 @@ object SecurePrefs {
         val prefs = getEncryptedPrefs(context) ?: return
         prefs.edit()
             .remove(KEY_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
             .remove(KEY_EMAIL)
             .remove(KEY_API_URL)
             .remove(KEY_SMS_PARSER_ACTIVE)
@@ -74,6 +80,21 @@ object SecurePrefs {
     @JvmStatic
     fun getToken(context: Context): String? {
         return getEncryptedPrefs(context)?.getString(KEY_TOKEN, null)
+    }
+
+    @JvmStatic
+    fun getRefreshToken(context: Context): String? {
+        return getEncryptedPrefs(context)?.getString(KEY_REFRESH_TOKEN, null)
+    }
+
+    @JvmStatic
+    fun setTokens(context: Context, accessToken: String, refreshToken: String?) {
+        val prefs = getEncryptedPrefs(context) ?: return
+        val editor = prefs.edit().putString(KEY_TOKEN, accessToken)
+        if (!refreshToken.isNullOrEmpty()) {
+            editor.putString(KEY_REFRESH_TOKEN, refreshToken)
+        }
+        editor.apply()
     }
 
     @JvmStatic

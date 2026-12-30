@@ -7,6 +7,8 @@ const sessionSchema = new mongoose.Schema({
   browserName: { type: String, default: "Unknown Browser" },
   os: { type: String, default: "Unknown OS" },
   ip: { type: String, default: "Unknown IP" },
+  refreshTokenHash: { type: String },
+  refreshExpiresAt: { type: Date },
   createdAt: { type: Date, default: Date.now },
   lastUsed: { type: Date, default: Date.now },
 });
@@ -41,5 +43,7 @@ userSchema.pre("save", async function () {
 userSchema.methods.matchPassword = async function (enteredPassword: string) {
   return await bcrypt.compare(enteredPassword, this.password);
 };
+
+userSchema.index({ "sessions.refreshTokenHash": 1 }, { sparse: true });
 
 export const User = mongoose.model("User", userSchema);

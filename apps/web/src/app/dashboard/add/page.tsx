@@ -13,7 +13,9 @@ import { Geolocation } from "@capacitor/geolocation";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useThemeStore } from "@/stores/useThemeStore";
 import { useLiveTable, createLocalEntity } from "@/hooks/useLocalDB";
+import { useMerchantSuggestions } from "@/hooks/useMerchantSuggestions";
 import { getEntityId, isCapacitorNative } from "@/lib/entityUtils";
+import { hapticLight, hapticSuccess } from "@/lib/haptics";
 
 const TEMPLATES = {
   expense: [
@@ -423,6 +425,7 @@ function AddTransactionForm() {
   }, [searchParams, categories]);
 
   const { items: paymentModes = [], loading: isLoadingPayModes } = useLiveTable('payment_modes');
+  const merchantSuggestions = useMerchantSuggestions(description, type, 4);
 
   const filteredCategories = (categories || []).filter((c: any) => c.type === type);
 
@@ -446,6 +449,7 @@ function AddTransactionForm() {
         paymentMode,
         subPaymentMode: subPaymentMode || undefined,
       });
+      hapticSuccess();
       router.push('/dashboard');
     } catch (err: any) {
       alert("Failed to add transaction locally");
@@ -643,8 +647,8 @@ function AddTransactionForm() {
             )}
           </div>
 
-          <div className="group relative">
-            <label className="block font-medium text-xs text-muted-foreground mb-3  uppercase">
+          <div className="group relative space-y-2">
+            <label className="block font-medium text-xs text-muted-foreground mb-1  uppercase">
               Description (Optional)
             </label>
             <input
@@ -654,6 +658,28 @@ function AddTransactionForm() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
+            {merchantSuggestions.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                <Sparkles className="w-3.5 h-3.5 text-primary shrink-0" />
+                {merchantSuggestions.map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => {
+                      hapticLight();
+                      setDescription(s.description);
+                      if (!amount && s.amount > 0) setAmount(String(s.amount));
+                      if (s.categoryId) setCategoryId(s.categoryId);
+                      if (s.subcategoryId) setSubcategoryId(s.subcategoryId);
+                      if (s.paymentMode) setPaymentMode(s.paymentMode);
+                    }}
+                    className={`px-3 py-1 text-[10px] font-bold bg-primary/10 text-primary border border-primary/20 shrink-0 transition-all active:scale-95 ${pillRoundness}`}
+                  >
+                    {s.description} · ₹{s.amount}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="group relative">

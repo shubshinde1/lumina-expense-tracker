@@ -1,10 +1,81 @@
 import Dexie, { type Table } from "dexie";
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import { toEpochMs } from "./entityUtils";
+import { formatDateIST, getDateKeyIST, getTodayIST, matchesTimeFilterIST } from "./dateUtils";
+import { getEntityId, toEpochMs } from "./entityUtils";
 import { clearLegacyOfflineCaches } from "./offline";
 
-const SQLITE_DB_VERSION = 2;
+const SQLITE_DB_VERSION = 3;
 const USER_SCOPE_KEY = "lumina_db_user_id";
+
+export type TimeFilter = "all" | "week" | "month" | "quarter" | "year" | "custom" | "exact_date";
+
+export interface MonthlyRollup {
+  monthKey: string; // "YYYY-MM" in IST
+  income: number;
+  expense: number;
+  count: number;
+  byCategory: Record<string, { value: number; subcategories: Record<string, number> }>;
+  byLocation: Record<string, number>;
+  byDay: Record<string, { income: number; expense: number }>;
+  updated_at: number;
+}
+
+export interface TransactionQueryOptions {
+  type?: "all" | "income" | "expense";
+  timeFilter?: TimeFilter;
+  selectedDate?: Date;
+  customStart?: string;
+  customEnd?: string;
+  search?: string;
+  categoryId?: string;
+  paymentMode?: string;
+  syncStatus?: "all" | "pending" | "failed" | "synced";
+  sortBy?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";
+  limit?: number;
+  offset?: number;
+}
+
+export interface MonthComparison {
+  currentMonthKey: string;
+  prevMonthKey: string;
+  currentIncome: number;
+  prevIncome: number;
+  currentExpense: number;
+  prevExpense: number;
+  incomeDeltaPct: number | null;
+  expenseDeltaPct: number | null;
+  categoryChanges: Array<{
+    name: string;
+    color: string;
+    current: number;
+    previous: number;
+    deltaPct: number | null;
+  }>;
+}
+
+export interface TransactionQueryResult {
+  items: any[];
+  totalCount: number;
+  totalBalance: number;
+  hasMore: boolean;
+}
+
+export interface SummaryTotals {
+  balance: number;
+  income: number;
+  expense: number;
+  count: number;
+}
+
+export interface AnalyticsSummary {
+  totalIncome: number;
+  totalExpense: number;
+  netSavings: number;
+  savingsRate: string | number;
+  pieData: Array<{ name: string; value: number; color: string; subcategories: Record<string, number> }>;
+  timelineData: Array<{ name: string; income: number; expense: number; dateMs: number }>;
+  topLocations: Array<{ name: string; amount: number }>;
+}
 
 const ALLOWED_TABLES = new Set([
   "transactions",
@@ -13,6 +84,7 @@ const ALLOWED_TABLES = new Set([
   "settings",
   "outbox",
   "sync_meta",
+  "rollups",
 ]);
 
 const SQLITE_COLUMNS: Record<string, string[]> = {
@@ -110,6 +182,100 @@ function base64ToBytes(b64: string): Uint8Array {
   return bytes;
 }
 
+function safeMonthKey(dateInput?: string | Date): string | null {
+  if (!dateInput) return null;
+  const d = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(d.getTime())) return null;
+  return getDateKeyIST(d).slice(0, 7);
+}
+
+function createEmptyRollup(monthKey: string): MonthlyRollup {
+  return {
+    monthKey,
+    income: 0,
+    expense: 0,
+    count: 0,
+    byCategory: {},
+    byLocation: {},
+    byDay: {},
+    updated_at: Date.now(),
+  };
+}
+
+function addDaysToKey(dayKey: string, deltaDays: number): string {
+  const [y, m, d] = dayKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + deltaDays)).toISOString().slice(0, 10);
+}
+
+function getPaddedRangeISO(
+  timeFilter: TimeFilter,
+  options: { selectedDate?: Date; customStart?: string; customEnd?: string } = {}
+): { startIso?: string; endIso?: string } {
+  if (timeFilter === "all") return {};
+
+  const nowKey = getTodayIST();
+  const [nowY, nowM] = nowKey.split("-").map(Number);
+
+  const startOfPaddedDay = (dayKey: string) =>
+    new Date(`${addDaysToKey(dayKey, -1)}T00:00:00.000Z`).toISOString();
+  const endOfPaddedDay = (dayKey: string) =>
+    new Date(`${addDaysToKey(dayKey, 1)}T23:59:59.999Z`).toISOString();
+
+  if (timeFilter === "exact_date" && options.selectedDate) {
+    const key = getDateKeyIST(options.selectedDate);
+    return { startIso: startOfPaddedDay(key), endIso: endOfPaddedDay(key) };
+  }
+
+  if (timeFilter === "week") {
+    return { startIso: startOfPaddedDay(addDaysToKey(nowKey, -7)) };
+  }
+
+  if (timeFilter === "month") {
+    const startKey = `${String(nowY).padStart(4, "0")}-${String(nowM).padStart(2, "0")}-01`;
+    const lastDay = new Date(Date.UTC(nowY, nowM, 0)).getUTCDate();
+    const endKey = `${String(nowY).padStart(4, "0")}-${String(nowM).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+    return { startIso: startOfPaddedDay(startKey), endIso: endOfPaddedDay(endKey) };
+  }
+
+  if (timeFilter === "quarter") {
+    const [y, m, d] = nowKey.split("-").map(Number);
+    const qKey = new Date(Date.UTC(y, m - 4, d)).toISOString().slice(0, 10);
+    return { startIso: startOfPaddedDay(qKey) };
+  }
+
+  if (timeFilter === "year") {
+    return {
+      startIso: startOfPaddedDay(`${String(nowY).padStart(4, "0")}-01-01`),
+      endIso: endOfPaddedDay(`${String(nowY).padStart(4, "0")}-12-31`),
+    };
+  }
+
+  if (timeFilter === "custom") {
+    return {
+      startIso: options.customStart ? startOfPaddedDay(options.customStart) : undefined,
+      endIso: options.customEnd ? endOfPaddedDay(options.customEnd) : undefined,
+    };
+  }
+
+  return {};
+}
+
+function getCategoryRefId(catRef: any): string {
+  if (typeof catRef === "string") return catRef;
+  if (typeof catRef === "object" && catRef !== null) {
+    return getEntityId(catRef) || "";
+  }
+  return "";
+}
+
+function getSubcategoryRefId(subRef: any): string {
+  if (typeof subRef === "string") return subRef;
+  if (typeof subRef === "object" && subRef !== null) {
+    return getEntityId(subRef) || "";
+  }
+  return "";
+}
+
 export class DexieLuminaDB extends Dexie {
   transactions!: Table<any>;
   categories!: Table<any>;
@@ -117,6 +283,7 @@ export class DexieLuminaDB extends Dexie {
   settings!: Table<any>;
   outbox!: Table<any>;
   sync_meta!: Table<any>;
+  rollups!: Table<MonthlyRollup>;
 
   constructor() {
     super("LuminaDB");
@@ -128,6 +295,27 @@ export class DexieLuminaDB extends Dexie {
       outbox: "client_mutation_id, entity_type, status, depends_on_temp_id, created_at",
       sync_meta: "entity_type",
     });
+
+    this.version(2)
+      .stores({
+        transactions:
+          "id, server_id, client_mutation_id, sync_status, depends_on_temp_id, updated_at, deleted, date, type, category, [deleted+date]",
+        categories: "id, server_id, client_mutation_id, sync_status, depends_on_temp_id, updated_at, deleted",
+        payment_modes: "id, server_id, client_mutation_id, sync_status, depends_on_temp_id, updated_at, deleted",
+        settings: "id, server_id, client_mutation_id, sync_status, depends_on_temp_id, updated_at, deleted",
+        outbox: "client_mutation_id, entity_type, status, depends_on_temp_id, created_at",
+        sync_meta: "entity_type",
+        rollups: "monthKey",
+      })
+      .upgrade(async (tx) => {
+        // Normalize `deleted` to integer 0/1 so compound `[deleted+date]` index matches every row
+        await tx
+          .table("transactions")
+          .toCollection()
+          .modify((row: any) => {
+            row.deleted = row.deleted ? 1 : 0;
+          });
+      });
   }
 }
 
@@ -266,6 +454,8 @@ class LuminaDBClient {
   private changeListeners = new Set<() => void>();
   private secretKey: string = "lumina_session_default_salt";
   private decryptionCache = new Map<string, { stamp: string; description: any; location: any }>();
+  private rollupsInitialized = false;
+  private rollupBuildPromise: Promise<void> | null = null;
 
   updateSecretSalt(userIdOrEmail: string) {
     if (userIdOrEmail && this.secretKey !== userIdOrEmail) {
@@ -436,6 +626,12 @@ class LuminaDBClient {
         entity_type TEXT PRIMARY KEY,
         last_fetched_at INTEGER NOT NULL
       );`,
+      `CREATE TABLE IF NOT EXISTS monthly_rollups (
+        monthKey TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );`,
+      `CREATE INDEX IF NOT EXISTS idx_tx_deleted_date ON transactions(deleted, date);`,
     ];
 
     for (const sql of tableQueries) {
@@ -466,6 +662,7 @@ class LuminaDBClient {
     await this.init();
     this.decryptionCache.clear();
     cryptoKeyCache.clear();
+    this.rollupsInitialized = false;
     clearLegacyOfflineCaches();
 
     if (typeof window !== "undefined") {
@@ -474,13 +671,13 @@ class LuminaDBClient {
 
     const tables = ["transactions", "categories", "payment_modes", "settings", "outbox", "sync_meta"];
     if (this.sqliteDB) {
-      for (const table of tables) {
+      for (const table of [...tables, "monthly_rollups"]) {
         try {
           await this.sqliteDB.run(`DELETE FROM ${table}`);
         } catch {}
       }
     } else if (this.dexieDB) {
-      for (const table of tables) {
+      for (const table of [...tables, "rollups"]) {
         try {
           await (this.dexieDB as any)[table].clear();
         } catch {}
@@ -490,19 +687,22 @@ class LuminaDBClient {
   }
 
   /**
-   * Clears all local transaction records, decryption cache, and queued transaction outbox mutations
-   * while preserving categories, payment modes, and settings.
+   * Clears all local transaction records, monthly rollups, decryption cache, and queued
+   * transaction outbox mutations while preserving categories, payment modes, and settings.
    */
   async clearTransactions(): Promise<void> {
     await this.init();
     this.decryptionCache.clear();
+    this.rollupsInitialized = false;
 
     if (this.sqliteDB) {
       await this.sqliteDB.run(`DELETE FROM transactions`);
+      await this.sqliteDB.run(`DELETE FROM monthly_rollups`);
       await this.sqliteDB.run(`DELETE FROM outbox WHERE entity_type = 'transaction'`);
       await this.sqliteDB.run(`DELETE FROM sync_meta WHERE entity_type = 'transaction'`);
     } else if (this.dexieDB) {
       await this.dexieDB.transactions.clear();
+      await this.dexieDB.rollups.clear();
       await this.dexieDB.outbox.where("entity_type").equals("transaction").delete();
       await this.dexieDB.sync_meta.delete("transaction");
     }
@@ -548,6 +748,585 @@ class LuminaDBClient {
     return dec;
   }
 
+  private async hydrateTransaction(item: any): Promise<any> {
+    if (this.sqliteDB) return hydrateSqliteRow(item);
+    return this.decryptDexieTransaction(item);
+  }
+
+  // --- Rollup Persistence Helpers ---
+  private async getAllRawRollups(): Promise<MonthlyRollup[]> {
+    await this.init();
+    if (this.sqliteDB) {
+      const res = await this.sqliteDB.query(`SELECT data FROM monthly_rollups ORDER BY monthKey ASC`);
+      return (res.values || [])
+        .map((r: any) => {
+          try {
+            return JSON.parse(r.data) as MonthlyRollup;
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean) as MonthlyRollup[];
+    }
+    return this.dexieDB!.rollups.orderBy("monthKey").toArray();
+  }
+
+  private async putRollup(rollup: MonthlyRollup): Promise<void> {
+    await this.init();
+    if (this.sqliteDB) {
+      if (rollup.count === 0) {
+        await this.sqliteDB.run(`DELETE FROM monthly_rollups WHERE monthKey = ?`, [rollup.monthKey]);
+        return;
+      }
+      await this.sqliteDB.run(
+        `INSERT OR REPLACE INTO monthly_rollups (monthKey, data, updated_at) VALUES (?, ?, ?)`,
+        [rollup.monthKey, JSON.stringify(rollup), rollup.updated_at]
+      );
+      return;
+    }
+    if (rollup.count === 0) {
+      await this.dexieDB!.rollups.delete(rollup.monthKey);
+      return;
+    }
+    await this.dexieDB!.rollups.put(rollup);
+  }
+
+  private async getActiveTransactionCount(): Promise<number> {
+    await this.init();
+    if (this.sqliteDB) {
+      const res = await this.sqliteDB.query(`SELECT COUNT(*) AS cnt FROM transactions WHERE deleted = 0`);
+      return Number(res.values?.[0]?.cnt || 0);
+    }
+    return this.dexieDB!.transactions.where("deleted").equals(0).count();
+  }
+
+  private accumulateIntoRollup(rollup: MonthlyRollup, tx: any) {
+    const amt = Number(tx.amount) || 0;
+    const dayKey = getDateKeyIST(tx.date);
+    if (!rollup.byDay[dayKey]) {
+      rollup.byDay[dayKey] = { income: 0, expense: 0 };
+    }
+    rollup.count += 1;
+
+    if (tx.type === "income") {
+      rollup.income += amt;
+      rollup.byDay[dayKey].income += amt;
+      return;
+    }
+
+    rollup.expense += amt;
+    rollup.byDay[dayKey].expense += amt;
+
+    const catId = getCategoryRefId(tx.category) || "__uncategorized__";
+    if (!rollup.byCategory[catId]) {
+      rollup.byCategory[catId] = { value: 0, subcategories: {} };
+    }
+    rollup.byCategory[catId].value += amt;
+
+    const subId = getSubcategoryRefId(tx.subcategory) || "__uncategorized__";
+    rollup.byCategory[catId].subcategories[subId] =
+      (rollup.byCategory[catId].subcategories[subId] || 0) + amt;
+
+    if (tx.location && typeof tx.location.address === "string" && tx.location.address.trim()) {
+      const loc = tx.location.address.split(",")[0].trim();
+      if (loc) {
+        rollup.byLocation[loc] = (rollup.byLocation[loc] || 0) + amt;
+      }
+    }
+  }
+
+  private async getTransactionsInDateRange(
+    startIso?: string,
+    endIso?: string,
+    options: { decrypt?: boolean; descending?: boolean } = {}
+  ): Promise<any[]> {
+    await this.init();
+    const { decrypt = true, descending = true } = options;
+
+    if (this.sqliteDB) {
+      const conditions = ["deleted = 0"];
+      const params: any[] = [];
+      if (startIso) {
+        conditions.push("date >= ?");
+        params.push(startIso);
+      }
+      if (endIso) {
+        conditions.push("date <= ?");
+        params.push(endIso);
+      }
+      const dir = descending ? "DESC" : "ASC";
+      const res = await this.sqliteDB.query(
+        `SELECT * FROM transactions WHERE ${conditions.join(" AND ")} ORDER BY date ${dir}`,
+        params
+      );
+      return (res.values || []).map(hydrateSqliteRow);
+    }
+
+    const lower = startIso || Dexie.minKey;
+    const upper = endIso || Dexie.maxKey;
+    let collection = this.dexieDB!.transactions
+      .where("[deleted+date]")
+      .between([0, lower], [0, upper], true, true);
+    if (descending) collection = collection.reverse();
+
+    const rows = await collection.toArray();
+    if (!decrypt) {
+      return rows.map((r: any) => ({ ...r, updated_at: toEpochMs(r.updated_at), deleted: Boolean(r.deleted) }));
+    }
+    return Promise.all(rows.map((r: any) => this.decryptDexieTransaction(r)));
+  }
+
+  async recomputeMonthRollup(monthKey: string): Promise<void> {
+    if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return;
+    if (!this.rollupsInitialized) return;
+
+    const [y, m] = monthKey.split("-").map(Number);
+    const startKey = `${monthKey}-01`;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const endKey = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+
+    const startIso = new Date(`${addDaysToKey(startKey, -1)}T00:00:00.000Z`).toISOString();
+    const endIso = new Date(`${addDaysToKey(endKey, 1)}T23:59:59.999Z`).toISOString();
+    const candidates = await this.getTransactionsInDateRange(startIso, endIso, { decrypt: true, descending: false });
+
+    const rollup = createEmptyRollup(monthKey);
+    for (const tx of candidates) {
+      if (tx.deleted) continue;
+      if (safeMonthKey(tx.date) !== monthKey) continue;
+      this.accumulateIntoRollup(rollup, tx);
+    }
+    await this.putRollup(rollup);
+  }
+
+  async rebuildAllRollups(): Promise<void> {
+    await this.init();
+    const activeTxs = await this.getTransactionsInDateRange(undefined, undefined, {
+      decrypt: true,
+      descending: false,
+    });
+
+    const map = new Map<string, MonthlyRollup>();
+    for (const tx of activeTxs) {
+      if (tx.deleted) continue;
+      const monthKey = safeMonthKey(tx.date);
+      if (!monthKey) continue;
+      let rollup = map.get(monthKey);
+      if (!rollup) {
+        rollup = createEmptyRollup(monthKey);
+        map.set(monthKey, rollup);
+      }
+      this.accumulateIntoRollup(rollup, tx);
+    }
+
+    if (this.sqliteDB) {
+      await this.sqliteDB.run(`DELETE FROM monthly_rollups`);
+      for (const rollup of map.values()) {
+        await this.sqliteDB.run(
+          `INSERT OR REPLACE INTO monthly_rollups (monthKey, data, updated_at) VALUES (?, ?, ?)`,
+          [rollup.monthKey, JSON.stringify(rollup), rollup.updated_at]
+        );
+      }
+    } else if (this.dexieDB) {
+      await this.dexieDB.rollups.clear();
+      if (map.size > 0) {
+        await this.dexieDB.rollups.bulkPut(Array.from(map.values()));
+      }
+    }
+
+    this.rollupsInitialized = true;
+  }
+
+  /**
+   * Lazily builds monthly rollups once and verifies the rollup row count matches the
+   * indexed `COUNT(*)` of active transactions (automatically catching out-of-band native SMS writes).
+   */
+  async ensureRollupsBuilt(): Promise<MonthlyRollup[]> {
+    await this.init();
+    if (this.rollupBuildPromise) {
+      await this.rollupBuildPromise;
+      return this.getAllRawRollups();
+    }
+
+    const [rollups, activeCount] = await Promise.all([
+      this.getAllRawRollups(),
+      this.getActiveTransactionCount(),
+    ]);
+    const rollupCount = rollups.reduce((acc, r) => acc + (r.count || 0), 0);
+
+    if (rollupCount !== activeCount) {
+      this.rollupBuildPromise = this.rebuildAllRollups().finally(() => {
+        this.rollupBuildPromise = null;
+      });
+      await this.rollupBuildPromise;
+      return this.getAllRawRollups();
+    }
+
+    this.rollupsInitialized = true;
+    return rollups;
+  }
+
+  // --- Indexed Read APIs (avoids loading all transactions into memory) ---
+  async getTransactionByIdOrServerId(id: string): Promise<any | null> {
+    if (!id) return null;
+    await this.init();
+
+    if (this.sqliteDB) {
+      const res = await this.sqliteDB.query(
+        `SELECT * FROM transactions WHERE (id = ? OR server_id = ?) AND deleted = 0 LIMIT 1`,
+        [id, id]
+      );
+      if (res.values && res.values.length > 0) {
+        return hydrateSqliteRow(res.values[0]);
+      }
+      return null;
+    }
+
+    const direct = await this.dexieDB!.transactions.get(id);
+    if (direct && !direct.deleted) {
+      return this.decryptDexieTransaction(direct);
+    }
+
+    const byServer = await this.dexieDB!.transactions.where("server_id").equals(id).first();
+    if (byServer && !byServer.deleted) {
+      return this.decryptDexieTransaction(byServer);
+    }
+    return null;
+  }
+
+  async getRecentTransactions(limit = 6): Promise<any[]> {
+    await this.init();
+
+    if (this.sqliteDB) {
+      const res = await this.sqliteDB.query(
+        `SELECT * FROM transactions WHERE deleted = 0 ORDER BY date DESC LIMIT ?`,
+        [limit]
+      );
+      return (res.values || []).map(hydrateSqliteRow);
+    }
+
+    const rows = await this.dexieDB!.transactions
+      .where("[deleted+date]")
+      .between([0, Dexie.minKey], [0, Dexie.maxKey], true, true)
+      .reverse()
+      .limit(limit)
+      .toArray();
+
+    return Promise.all(rows.map((r: any) => this.decryptDexieTransaction(r)));
+  }
+
+  async queryTransactions(options: TransactionQueryOptions = {}): Promise<TransactionQueryResult> {
+    await this.init();
+    const {
+      type = "all",
+      timeFilter = "all",
+      selectedDate,
+      customStart,
+      customEnd,
+      search = "",
+      categoryId = "",
+      paymentMode = "",
+      syncStatus = "all",
+      sortBy = "date_desc",
+      limit = 15,
+      offset = 0,
+    } = options;
+
+    const hasSearch = search.trim().length > 0;
+    const { startIso, endIso } = getPaddedRangeISO(timeFilter, {
+      selectedDate,
+      customStart,
+      customEnd,
+    });
+
+    // Only decrypt every candidate row when searching encrypted description/location text
+    const candidates = await this.getTransactionsInDateRange(startIso, endIso, {
+      decrypt: hasSearch,
+      descending: sortBy !== "date_asc",
+    });
+
+    const searchLower = search.trim().toLowerCase();
+    const matched: any[] = [];
+    let totalBalance = 0;
+
+    for (const tx of candidates) {
+      if (tx.deleted) continue;
+      if (type !== "all" && tx.type !== type) continue;
+      if (categoryId && getCategoryRefId(tx.category) !== categoryId) continue;
+      if (paymentMode && (tx.paymentMode || "UPI") !== paymentMode) continue;
+      if (syncStatus === "pending" && tx.sync_status !== "pending" && tx.sync_status !== "syncing") continue;
+      if (syncStatus === "failed" && tx.sync_status !== "failed") continue;
+      if (syncStatus === "synced" && tx.sync_status && tx.sync_status !== "synced") continue;
+      if (!matchesTimeFilterIST(tx.date, timeFilter, { selectedDate, customStart, customEnd })) continue;
+
+      if (hasSearch) {
+        const matchDesc = (tx.description || "").toLowerCase().includes(searchLower);
+        const matchMode = (tx.paymentMode || "").toLowerCase().includes(searchLower);
+        const matchLoc = tx.location?.address && tx.location.address.toLowerCase().includes(searchLower);
+        if (!matchDesc && !matchMode && !matchLoc) continue;
+      }
+
+      totalBalance += tx.type === "income" ? tx.amount : -tx.amount;
+      matched.push(tx);
+    }
+
+    if (sortBy === "amount_desc") {
+      matched.sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0));
+    } else if (sortBy === "amount_asc") {
+      matched.sort((a, b) => (Number(a.amount) || 0) - (Number(b.amount) || 0));
+    } else if (sortBy === "date_asc") {
+      matched.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    }
+
+    const totalCount = matched.length;
+    const pageSlice = matched.slice(offset, offset + limit);
+    const items = hasSearch || this.sqliteDB
+      ? pageSlice
+      : await Promise.all(pageSlice.map((r: any) => this.hydrateTransaction(r)));
+
+    return {
+      items,
+      totalCount,
+      totalBalance,
+      hasMore: offset + pageSlice.length < totalCount,
+    };
+  }
+
+  /**
+   * Computes Month-over-Month comparison strictly from 2 cached rollup rows
+   * (current IST month vs previous IST month) with zero transaction decryption.
+   */
+  async getMonthComparison(categories: any[]): Promise<MonthComparison> {
+    const rollups = await this.ensureRollupsBuilt();
+    const nowKey = getTodayIST();
+    const [y, m] = nowKey.split("-").map(Number);
+    const currentMonthKey = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+    const prevDate = new Date(Date.UTC(y, m - 2, 15));
+    const prevMonthKey = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, "0")}`;
+
+    const cur = rollups.find((r) => r.monthKey === currentMonthKey) || createEmptyRollup(currentMonthKey);
+    const prev = rollups.find((r) => r.monthKey === prevMonthKey) || createEmptyRollup(prevMonthKey);
+
+    const calcPct = (c: number, p: number): number | null => {
+      if (p <= 0) return c > 0 ? null : 0;
+      return Math.round(((c - p) / p) * 100);
+    };
+
+    const catById = new Map<string, any>();
+    for (const c of categories || []) {
+      const id = getEntityId(c);
+      if (id) catById.set(id, c);
+      if (c.server_id) catById.set(c.server_id, c);
+    }
+
+    const allCatIds = new Set([...Object.keys(cur.byCategory || {}), ...Object.keys(prev.byCategory || {})]);
+    const categoryChanges = Array.from(allCatIds)
+      .map((catId) => {
+        const cat = catById.get(catId);
+        const current = cur.byCategory?.[catId]?.value || 0;
+        const previous = prev.byCategory?.[catId]?.value || 0;
+        return {
+          name: cat?.name || "Uncategorized",
+          color: cat?.color || "#9a9daa",
+          current,
+          previous,
+          deltaPct: calcPct(current, previous),
+        };
+      })
+      .filter((item) => item.current > 0 || item.previous > 0)
+      .sort((a, b) => Math.max(b.current, b.previous) - Math.max(a.current, a.previous))
+      .slice(0, 4);
+
+    return {
+      currentMonthKey,
+      prevMonthKey,
+      currentIncome: cur.income || 0,
+      prevIncome: prev.income || 0,
+      currentExpense: cur.expense || 0,
+      prevExpense: prev.expense || 0,
+      incomeDeltaPct: calcPct(cur.income || 0, prev.income || 0),
+      expenseDeltaPct: calcPct(cur.expense || 0, prev.expense || 0),
+      categoryChanges,
+    };
+  }
+
+  async getSummaryTotals(): Promise<SummaryTotals> {
+    const rollups = await this.ensureRollupsBuilt();
+    let income = 0;
+    let expense = 0;
+    let count = 0;
+    for (const r of rollups) {
+      income += r.income || 0;
+      expense += r.expense || 0;
+      count += r.count || 0;
+    }
+    return { balance: income - expense, income, expense, count };
+  }
+
+  async getAnalyticsSummary(options: {
+    timeFilter: TimeFilter;
+    selectedDate?: Date;
+    customStart?: string;
+    customEnd?: string;
+    categories: any[];
+  }): Promise<AnalyticsSummary> {
+    const { timeFilter, selectedDate, customStart, customEnd, categories } = options;
+
+    const catById = new Map<string, any>();
+    for (const c of categories || []) {
+      const id = getEntityId(c);
+      if (id) catById.set(id, c);
+      if (c.server_id) catById.set(c.server_id, c);
+    }
+
+    const resolveCategory = (catId: string) => {
+      if (!catId || catId === "__uncategorized__") {
+        return { name: "Uncategorized", color: "#9a9daa", subcategories: [] };
+      }
+      return catById.get(catId) || { name: "Uncategorized", color: "#9a9daa", subcategories: [] };
+    };
+
+    const resolveSubName = (cat: any, subId: string) => {
+      if (!subId || subId === "__uncategorized__") return "Uncategorized";
+      const found = (cat.subcategories || []).find((s: any) => getEntityId(s) === subId);
+      return found ? found.name : "Uncategorized";
+    };
+
+    let totalIncome = 0;
+    let totalExpense = 0;
+    const categoryExpenses: Record<string, { value: number; color: string; subcategories: Record<string, number> }> = {};
+    const dayTotals: Record<string, { income: number; expense: number }> = {};
+    const locationsMap: Record<string, number> = {};
+
+    const addCatExpense = (catId: string, subId: string, amount: number) => {
+      const cat = resolveCategory(catId);
+      const catName = cat.name || "Other";
+      const catColor = cat.color || "#ff716c";
+      if (!categoryExpenses[catName]) {
+        categoryExpenses[catName] = { value: 0, color: catColor, subcategories: {} };
+      }
+      categoryExpenses[catName].value += amount;
+      const subName = resolveSubName(cat, subId);
+      categoryExpenses[catName].subcategories[subName] =
+        (categoryExpenses[catName].subcategories[subName] || 0) + amount;
+    };
+
+    if (timeFilter === "all" || timeFilter === "month" || timeFilter === "year") {
+      const rollups = await this.ensureRollupsBuilt();
+      const nowKey = getTodayIST();
+      const targetPrefix =
+        timeFilter === "month" ? nowKey.slice(0, 7) : timeFilter === "year" ? nowKey.slice(0, 4) : "";
+
+      for (const rollup of rollups) {
+        if (targetPrefix && !rollup.monthKey.startsWith(targetPrefix)) continue;
+
+        totalIncome += rollup.income || 0;
+        totalExpense += rollup.expense || 0;
+
+        for (const [dayKey, vals] of Object.entries(rollup.byDay || {})) {
+          if (!dayTotals[dayKey]) dayTotals[dayKey] = { income: 0, expense: 0 };
+          dayTotals[dayKey].income += vals.income || 0;
+          dayTotals[dayKey].expense += vals.expense || 0;
+        }
+
+        for (const [catId, catData] of Object.entries(rollup.byCategory || {})) {
+          const cat = resolveCategory(catId);
+          const catName = cat.name || "Other";
+          const catColor = cat.color || "#ff716c";
+          if (!categoryExpenses[catName]) {
+            categoryExpenses[catName] = { value: 0, color: catColor, subcategories: {} };
+          }
+          categoryExpenses[catName].value += catData.value || 0;
+          for (const [subId, subVal] of Object.entries(catData.subcategories || {})) {
+            const subName = resolveSubName(cat, subId);
+            categoryExpenses[catName].subcategories[subName] =
+              (categoryExpenses[catName].subcategories[subName] || 0) + (subVal || 0);
+          }
+        }
+
+        for (const [loc, amt] of Object.entries(rollup.byLocation || {})) {
+          locationsMap[loc] = (locationsMap[loc] || 0) + (amt || 0);
+        }
+      }
+    } else {
+      const { startIso, endIso } = getPaddedRangeISO(timeFilter, {
+        selectedDate,
+        customStart,
+        customEnd,
+      });
+      const candidates = await this.getTransactionsInDateRange(startIso, endIso, {
+        decrypt: true,
+        descending: false,
+      });
+
+      for (const tx of candidates) {
+        if (tx.deleted) continue;
+        if (!matchesTimeFilterIST(tx.date, timeFilter, { selectedDate, customStart, customEnd })) continue;
+
+        const amt = Number(tx.amount) || 0;
+        const dayKey = getDateKeyIST(tx.date);
+        if (!dayTotals[dayKey]) dayTotals[dayKey] = { income: 0, expense: 0 };
+
+        if (tx.type === "income") {
+          totalIncome += amt;
+          dayTotals[dayKey].income += amt;
+        } else {
+          totalExpense += amt;
+          dayTotals[dayKey].expense += amt;
+          addCatExpense(getCategoryRefId(tx.category), getSubcategoryRefId(tx.subcategory), amt);
+          if (tx.location && typeof tx.location.address === "string" && tx.location.address.trim()) {
+            const loc = tx.location.address.split(",")[0].trim();
+            if (loc) locationsMap[loc] = (locationsMap[loc] || 0) + amt;
+          }
+        }
+      }
+    }
+
+    const dayKeys = Object.keys(dayTotals).sort();
+    const distinctYears = new Set(dayKeys.map((k) => k.slice(0, 4)));
+    const showYearInLabel = distinctYears.size > 1;
+
+    const timelineData = dayKeys.map((dayKey) => {
+      const dateMs = new Date(`${dayKey}T00:00:00+05:30`).getTime();
+      const name = formatDateIST(new Date(dateMs), showYearInLabel
+        ? { day: "numeric", month: "short", year: "2-digit" }
+        : { day: "numeric", month: "short" });
+      return {
+        name,
+        income: dayTotals[dayKey].income,
+        expense: dayTotals[dayKey].expense,
+        dateMs,
+      };
+    });
+
+    const netSavings = totalIncome - totalExpense;
+    const savingsRate = totalIncome > 0 ? ((netSavings / totalIncome) * 100).toFixed(1) : 0;
+
+    const pieData = Object.keys(categoryExpenses)
+      .map((name) => ({
+        name,
+        value: categoryExpenses[name].value,
+        color: categoryExpenses[name].color,
+        subcategories: categoryExpenses[name].subcategories,
+      }))
+      .sort((a, b) => b.value - a.value);
+
+    const topLocations = Object.keys(locationsMap)
+      .map((name) => ({ name, amount: locationsMap[name] }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5);
+
+    return {
+      totalIncome,
+      totalExpense,
+      netSavings,
+      savingsRate,
+      pieData,
+      timelineData,
+      topLocations,
+    };
+  }
+
+  // --- Generic Table CRUD ---
   async getTableItems(tableName: string): Promise<any[]> {
     assertValidTable(tableName);
     await this.init();
@@ -589,11 +1368,19 @@ class LuminaDBClient {
     assertValidTable(tableName);
     await this.init();
 
+    const id = item.id || item._id;
+    let prevMonthKey: string | null = null;
+    if (tableName === "transactions" && this.rollupsInitialized) {
+      const existing = await this.getItemById("transactions", id);
+      prevMonthKey = safeMonthKey(existing?.date);
+    }
+
     const normalized = {
       ...item,
-      id: item.id || item._id,
+      id,
       server_id: item.server_id !== undefined ? item.server_id : item._id || null,
       updated_at: toEpochMs(item.updated_at || item.updatedAt),
+      ...(tableName === "transactions" ? { deleted: item.deleted ? 1 : 0 } : {}),
     };
 
     if (this.sqliteDB) {
@@ -617,6 +1404,16 @@ class LuminaDBClient {
       await (this.dexieDB as any)[tableName].put(encItem);
     }
 
+    if (tableName === "transactions" && this.rollupsInitialized) {
+      const nextMonthKey = safeMonthKey(normalized.date);
+      const affected = new Set<string>();
+      if (prevMonthKey) affected.add(prevMonthKey);
+      if (nextMonthKey) affected.add(nextMonthKey);
+      for (const mk of affected) {
+        await this.recomputeMonthRollup(mk);
+      }
+    }
+
     this.notifyChange();
   }
 
@@ -635,14 +1432,26 @@ class LuminaDBClient {
   async purgeItemPermanently(tableName: string, id: string): Promise<void> {
     assertValidTable(tableName);
     await this.init();
+
+    let prevMonthKey: string | null = null;
     if (tableName === "transactions") {
+      if (this.rollupsInitialized) {
+        const existing = await this.getItemById("transactions", id);
+        prevMonthKey = safeMonthKey(existing?.date);
+      }
       this.decryptionCache.delete(id);
     }
+
     if (this.sqliteDB) {
       await this.sqliteDB.run(`DELETE FROM ${tableName} WHERE id = ?`, [id]);
     } else {
       await (this.dexieDB as any)[tableName].delete(id);
     }
+
+    if (tableName === "transactions" && prevMonthKey && this.rollupsInitialized) {
+      await this.recomputeMonthRollup(prevMonthKey);
+    }
+
     this.notifyChange();
   }
 

@@ -16,6 +16,7 @@ public class LuminaBridgePlugin extends Plugin {
     @PluginMethod
     public void saveUserSession(PluginCall call) {
         String token = call.getString("token");
+        String refreshToken = call.getString("refreshToken");
         String email = call.getString("email");
         String apiUrl = call.getString("apiUrl");
         Boolean smsParserActive = call.getBoolean("smsParserActive", true);
@@ -27,7 +28,26 @@ public class LuminaBridgePlugin extends Plugin {
         }
 
         // Persist secrets ONLY in EncryptedSharedPreferences (SecurePrefs also clears legacy plaintext keys)
-        SecurePrefs.saveSession(getContext(), token, email, apiUrl, Boolean.TRUE.equals(smsParserActive));
+        SecurePrefs.saveSession(getContext(), token, email, apiUrl, Boolean.TRUE.equals(smsParserActive), refreshToken);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getRefreshToken(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("refreshToken", SecurePrefs.getRefreshToken(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setTokens(PluginCall call) {
+        String accessToken = call.getString("accessToken");
+        String refreshToken = call.getString("refreshToken");
+        if (accessToken == null || accessToken.isEmpty()) {
+            call.reject("accessToken is required");
+            return;
+        }
+        SecurePrefs.setTokens(getContext(), accessToken, refreshToken);
         call.resolve();
     }
 
@@ -100,15 +120,35 @@ public class LuminaBridgePlugin extends Plugin {
             .putString("widget_outflow", outflow)
             .apply();
 
-        Intent intent = new Intent(getContext(), LuminaAppWidgetProvider.class);
-        intent.setAction(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE);
-        int[] ids = android.appwidget.AppWidgetManager.getInstance(getContext()).getAppWidgetIds(
-            new android.content.ComponentName(getContext(), LuminaAppWidgetProvider.class)
-        );
-        intent.putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
-        getContext().sendBroadcast(intent);
-
+        LuminaWidgetHelper.refreshAllWidgets(getContext());
         call.resolve();
+    }
+
+    @PluginMethod
+    public void setWidgetTemplates(PluginCall call) {
+        String templatesJson = call.getString("templates");
+        if (templatesJson == null) {
+            call.reject("templates JSON string is required");
+            return;
+        }
+        LuminaWidgetHelper.saveTemplatesJson(getContext(), templatesJson);
+        LuminaWidgetHelper.refreshAllWidgets(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setWidgetPrivacy(PluginCall call) {
+        Boolean masked = call.getBoolean("masked", false);
+        LuminaWidgetHelper.setPrivacyMasked(getContext(), Boolean.TRUE.equals(masked));
+        LuminaWidgetHelper.refreshAllWidgets(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getWidgetPrivacy(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("masked", LuminaWidgetHelper.isPrivacyMasked(getContext()));
+        call.resolve(ret);
     }
 
     @PluginMethod

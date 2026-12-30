@@ -1,49 +1,76 @@
 import axios from "axios";
 import { getApiBaseUrl } from "./apiBase";
-import { safeJsonParse } from "./entityUtils";
+import { getAccessToken, refreshAccessToken, clearAccessToken } from "./authToken";
+import { isCapacitorNative } from "./entityUtils";
 import { clearLegacyOfflineCaches } from "./offline";
 
 const api = axios.create({
   baseURL: getApiBaseUrl(),
   timeout: 20000,
+  withCredentials: true,
 });
 
 api.interceptors.request.use((config) => {
-  if (typeof window !== "undefined") {
-    const cached = safeJsonParse<{ token?: string } | null>(localStorage.getItem("lumina_user"), null);
-    if (cached?.token) {
-      config.headers.Authorization = `Bearer ${cached.token}`;
-    }
+  const token = getAccessToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  if (isCapacitorNative()) {
+    config.headers["X-Client-Type"] = "mobile";
   }
   return config;
 });
 
-// Single clean auth interceptor — NO fake offline responses or dual localStorage queue!
 let isRedirectingToLogin = false;
+
+async function forceLogoutToLogin() {
+  if (isRedirectingToLogin || typeof window === "undefined") return;
+  isRedirectingToLogin = true;
+  clearAccessToken();
+  localStorage.removeItem("lumina_user");
+  clearLegacyOfflineCaches();
+  try {
+    const { luminaDB } = await import("./db");
+    await luminaDB.clearAll();
+  } catch {}
+  window.location.href = "/";
+}
 
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const requestUrl = String(error.config?.url || "");
+    const originalRequest = error.config as any;
+    const requestUrl = String(originalRequest?.url || "");
     const isAuthAttempt =
       requestUrl.includes("/auth/login") ||
       requestUrl.includes("/auth/register") ||
       requestUrl.includes("/auth/reset") ||
+      requestUrl.includes("/auth/refresh") ||
       requestUrl.includes("/auth/logout") ||
       requestUrl.includes("/transactions/delete-all");
 
-    if (error.response?.status === 401 && !isAuthAttempt && typeof window !== "undefined") {
-      if (!isRedirectingToLogin) {
-        isRedirectingToLogin = true;
-        localStorage.removeItem("lumina_user");
-        clearLegacyOfflineCaches();
-        try {
-          const { luminaDB } = await import("./db");
-          await luminaDB.clearAll();
-        } catch {}
-        window.location.href = "/";
+    if (
+      error.response?.status === 401 &&
+      !isAuthAttempt &&
+      originalRequest &&
+      !originalRequest._retry &&
+      typeof window !== "undefined"
+    ) {
+      originalRequest._retry = true;
+      const result = await refreshAccessToken();
+
+      if (result.status === "ok") {
+        const nextToken = result.data.accessToken || result.data.token;
+        originalRequest.headers = originalRequest.headers || {};
+        originalRequest.headers.Authorization = `Bearer ${nextToken}`;
+        return api(originalRequest);
+      }
+
+      if (result.status === "unauthorized") {
+        await forceLogoutToLogin();
       }
     }
+
     return Promise.reject(error);
   }
 );

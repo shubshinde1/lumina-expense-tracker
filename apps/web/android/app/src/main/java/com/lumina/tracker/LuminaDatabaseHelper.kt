@@ -9,7 +9,7 @@ class LuminaDatabaseHelper private constructor(context: Context) :
 
     companion object {
         const val DATABASE_NAME = "LuminaDB.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
 
         private var instance: LuminaDatabaseHelper? = null
 
@@ -113,6 +113,16 @@ class LuminaDatabaseHelper private constructor(context: Context) :
                 deleted INTEGER DEFAULT 0
             );
         """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS monthly_rollups (
+                monthKey TEXT PRIMARY KEY,
+                data TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+        """.trimIndent())
+
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_deleted_date ON transactions(deleted, date);")
     }
 
     private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -136,6 +146,16 @@ class LuminaDatabaseHelper private constructor(context: Context) :
             ensureColumn(db, "categories", "type", "TEXT")
             ensureColumn(db, "categories", "isGlobal", "INTEGER DEFAULT 0")
             ensureColumn(db, "payment_modes", "isGlobal", "INTEGER DEFAULT 0")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS monthly_rollups (
+                    monthKey TEXT PRIMARY KEY,
+                    data TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+            """.trimIndent())
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_deleted_date ON transactions(deleted, date);")
         }
     }
 }

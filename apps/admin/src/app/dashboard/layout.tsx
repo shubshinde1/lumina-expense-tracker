@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { getAdminAccessToken, refreshAdminToken } from "@/lib/api";
 import { Menu, RefreshCw } from "lucide-react";
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -12,12 +13,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
 
   useEffect(() => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("admin_token") : null;
-    if (!token) {
+    let active = true;
+    (async () => {
+      if (getAdminAccessToken()) {
+        if (active) setAuthorized(true);
+        return;
+      }
+
+      // Restore session across reloads via HttpOnly refresh cookie
+      const result = await refreshAdminToken();
+      if (!active) return;
+
+      if (result.status === "ok") {
+        setAuthorized(true);
+        return;
+      }
+
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("admin_token");
+      }
       router.replace("/");
-      return;
-    }
-    setAuthorized(true);
+    })();
+
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   if (!authorized) {

@@ -24,7 +24,13 @@ export const protect = async (req: AuthRequest, _res: Response, next: NextFuncti
       id: string;
       sessionId?: string;
       tokenVersion?: number;
+      type?: string;
     };
+
+    // Accept new access tokens (`type === "access"`) or legacy APK tokens without `type`
+    if (decoded.type && decoded.type !== "access") {
+      return next(new UnauthorizedError("Invalid token type", "INVALID_TOKEN_TYPE"));
+    }
 
     const user = await User.findById(decoded.id).select("-password");
     if (!user) {

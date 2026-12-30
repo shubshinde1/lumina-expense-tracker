@@ -23,6 +23,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Share Sheet target for GPay / PhonePe / Swiggy / Zomato receipt text -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
         </activity>
 
         <provider
@@ -41,7 +48,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Lumina App Widget -->
+        <!-- Lumina App Widget (Main 4x2 Balance + 1-Tap Quick Log + Voice) -->
         <receiver android:name=".LuminaAppWidgetProvider" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -50,6 +57,32 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/lumina_widget_info" />
         </receiver>
+
+        <!-- Quick-Add Strip Widget (4x1) -->
+        <receiver android:name=".LuminaQuickStripWidgetProvider" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lumina_quick_strip_widget_info" />
+        </receiver>
+
+        <!-- Recent Activity Ledger Widget (4x2) -->
+        <receiver android:name=".LuminaRecentWidgetProvider" android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/lumina_recent_widget_info" />
+        </receiver>
+
+        <!-- Silent 1-Tap Widget Action & Privacy Receiver -->
+        <receiver android:name=".LuminaWidgetActionReceiver" android:exported="false" />
+
+        <!-- Actionable Bank SMS Notification Receiver (Confirm / Quick Note / Ignore) -->
+        <receiver android:name=".SmsNotificationActionReceiver" android:exported="false" />
     </application>
 
     <!-- Permissions -->

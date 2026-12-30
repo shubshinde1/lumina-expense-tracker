@@ -34,6 +34,7 @@ import { useLiveTable, createLocalEntity, updateLocalEntity } from "@/hooks/useL
 import { luminaDB } from "@/lib/db";
 import { useQueryClient } from "@tanstack/react-query";
 import { isCapacitorNative } from "@/lib/entityUtils";
+import { loadWidgetTemplates, saveWidgetTemplates, DEFAULT_WIDGET_TEMPLATES, type WidgetTemplateConfig } from "@/lib/widgetTemplates";
 import { toast } from "sonner";
 
 const COLORS = [
@@ -207,13 +208,17 @@ export default function SettingsPage() {
         const LuminaBridge = registerPlugin<any>('LuminaBridge');
         
         const { getApiBaseUrl } = await import('@/lib/apiBase');
+        const { getAccessToken } = await import('@/lib/authToken');
+        const token = getAccessToken();
 
-        await LuminaBridge.saveUserSession({
-          token: user.token,
-          email: user.email,
-          apiUrl: cleanUrl || getApiBaseUrl(),
-          smsParserActive: smsParserActive
-        });
+        if (token) {
+          await LuminaBridge.saveUserSession({
+            token,
+            email: user.email,
+            apiUrl: cleanUrl || getApiBaseUrl(),
+            smsParserActive: smsParserActive
+          });
+        }
       }
 
       window.location.reload();
@@ -523,6 +528,9 @@ export default function SettingsPage() {
         </div>
       </div>
 
+      {/* Section 2b: Home-Screen Widget Shortcuts */}
+      <WidgetTemplatesEditor radiusClass={getCardRadiusClass()} btnRadiusClass={getToggleButtonRadiusClass()} />
+
       {/* Section: Developer Settings */}
       {isDevMode && (
         <div className="space-y-2 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -773,6 +781,91 @@ export default function SettingsPage() {
         </div>
       )}
 
+    </div>
+  );
+}
+
+
+function WidgetTemplatesEditor({ radiusClass, btnRadiusClass }: { radiusClass: string; btnRadiusClass: string }) {
+  const [templates, setTemplates] = useState<WidgetTemplateConfig[]>(DEFAULT_WIDGET_TEMPLATES);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTemplates(loadWidgetTemplates());
+  }, []);
+
+  const updateField = (index: number, field: keyof WidgetTemplateConfig, value: string | number) => {
+    setTemplates((prev) => prev.map((t, i) => (i === index ? { ...t, [field]: value } : t)));
+  };
+
+  const handleSave = async () => {
+    try {
+      setSaving(true);
+      const saved = await saveWidgetTemplates(templates);
+      setTemplates(saved);
+      toast.success("Widget shortcuts updated & synced");
+    } catch {
+      toast.error("Failed to save widget shortcuts");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <span className="text-xs font-semibold text-zinc-500 dark:text-zinc-400 px-0.5 mb-1 block">
+        Widget 1-Tap Quick Log Shortcuts
+      </span>
+      <div className={`bg-card overflow-hidden shadow-sm border border-border/40 p-[15px] space-y-3 ${radiusClass}`}>
+        <p className="text-[11px] text-muted-foreground">
+          Customize the 3 silent 1-tap shortcut buttons shown on your Dashboard and Android home-screen widgets alongside the Voice button.
+        </p>
+        <div className="space-y-2.5">
+          {templates.map((tpl, idx) => (
+            <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+              <input
+                type="text"
+                value={tpl.emoji}
+                maxLength={4}
+                onChange={(e) => updateField(idx, "emoji", e.target.value)}
+                placeholder="☕"
+                className="col-span-2 h-9 px-2 text-center rounded-lg bg-accent/40 border border-border/60 text-sm focus:outline-none focus:border-primary"
+              />
+              <input
+                type="text"
+                value={tpl.label}
+                onChange={(e) => updateField(idx, "label", e.target.value)}
+                placeholder="Label"
+                className="col-span-4 h-9 px-2.5 rounded-lg bg-accent/40 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+              />
+              <input
+                type="number"
+                value={tpl.amount}
+                min={1}
+                onChange={(e) => updateField(idx, "amount", Number(e.target.value))}
+                placeholder="₹"
+                className="col-span-3 h-9 px-2.5 rounded-lg bg-accent/40 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+              />
+              <input
+                type="text"
+                value={tpl.categoryKeyword}
+                onChange={(e) => updateField(idx, "categoryKeyword", e.target.value)}
+                placeholder="Category"
+                className="col-span-3 h-9 px-2.5 rounded-lg bg-accent/40 border border-border/60 text-xs text-foreground focus:outline-none focus:border-primary"
+              />
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving}
+          className={`w-full h-10 bg-primary text-primary-foreground text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer ${btnRadiusClass}`}
+        >
+          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+          Save Shortcuts to Widget
+        </button>
+      </div>
     </div>
   );
 }

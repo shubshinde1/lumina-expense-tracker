@@ -21,14 +21,18 @@ export default function AuthPage() {
   const [logoutOthers, setLogoutOthers] = useState(false);
 
   const router = useRouter();
-  const { user, setUser } = useAuthStore();
+  const { user, accessToken, authReady, setUser, bootstrapSession } = useAuthStore();
 
-  // Auto-redirect if already logged in
+  // Attempt silent session restore via HttpOnly refresh cookie, then redirect if authenticated
   useEffect(() => {
-    if (user) {
-      router.push("/dashboard");
+    bootstrapSession().catch(() => {});
+  }, [bootstrapSession]);
+
+  useEffect(() => {
+    if (authReady && user && accessToken) {
+      router.replace("/dashboard");
     }
-  }, [user, router]);
+  }, [authReady, user, accessToken, router]);
 
   // 1. Login
   const loginMutation = useMutation({

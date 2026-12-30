@@ -2,6 +2,7 @@ import express from "express";
 import {
   registerUser,
   authUser,
+  refreshToken,
   logoutUser,
   verifyAdminLoginOtp,
   requestRegisterOtp,
@@ -39,6 +40,13 @@ const otpVerifyLimiter = createRateLimiter({
   message: "Too many OTP verification attempts. Please try again later.",
 });
 
+const refreshLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  keyPrefix: "auth_refresh",
+  message: "Too many token refresh attempts. Please try again later.",
+});
+
 // Registration Flow
 router.post("/register/otp", otpRequestLimiter, requestRegisterOtp);
 router.post("/register", otpVerifyLimiter, registerUser);
@@ -47,10 +55,11 @@ router.post("/register", otpVerifyLimiter, registerUser);
 router.post("/reset/otp", otpRequestLimiter, requestResetOtp);
 router.post("/reset", otpVerifyLimiter, resetPassword);
 
-// Login / Logout Flow
+// Login / Refresh / Logout Flow
 router.post("/login", authLimiter, authUser);
 router.post("/login/verify", otpVerifyLimiter, verifyAdminLoginOtp);
-router.post("/logout", protect, logoutUser);
+router.post("/refresh", refreshLimiter, refreshToken);
+router.post("/logout", logoutUser);
 
 // User settings route
 router.put("/settings", protect, checkIdempotency, updateUserSettings);

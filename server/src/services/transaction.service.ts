@@ -14,6 +14,7 @@ import {
   sanitizeLocation,
 } from "../utils/validators";
 import { logger } from "../utils/logger";
+import { publishNotification, publishNotificationsRefresh } from "./notificationHub";
 
 const resolveValidCategoryAndSub = async (
   userId: any,
@@ -74,7 +75,7 @@ const createSmsNotificationIfMissing = async (
       : await Notification.findOne({ user: userId, type: "transaction", "metadata.smsText": rawSms });
 
     if (!existing) {
-      await Notification.create({
+      const created = await Notification.create({
         user: userId,
         title,
         message,
@@ -89,6 +90,7 @@ const createSmsNotificationIfMissing = async (
           transactionId: transaction._id.toString(),
         },
       });
+      publishNotification(userId.toString(), created);
     }
   } catch (err) {
     logger.warn("sms_notification_create_failed", { error: err });
@@ -495,6 +497,7 @@ export const deleteAllTransactions = async (userId: any, rawPassword: unknown) =
 
   // Clean up transaction alerts linked to wiped records
   await Notification.deleteMany({ user: userId, type: "transaction" });
+  publishNotificationsRefresh(userId.toString());
 
   logger.info("user_deleted_all_transactions", {
     userId: userId.toString(),

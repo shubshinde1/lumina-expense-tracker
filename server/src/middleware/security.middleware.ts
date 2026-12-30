@@ -23,13 +23,23 @@ export const requestContext = (req: Request, res: Response, next: NextFunction) 
 
   const startedAt = Date.now();
   res.on("finish", () => {
-    logger.info("http_request", {
+    const path = req.originalUrl.split("?")[0];
+    const isQuiet =
+      req.method === "OPTIONS" ||
+      path === "/health" ||
+      path === "/ready" ||
+      (path === "/api/notifications" && res.statusCode === 304);
+
+    const logMeta = {
       requestId,
       method: req.method,
-      path: req.originalUrl.split("?")[0],
+      path,
       status: res.statusCode,
       durationMs: Date.now() - startedAt,
-    });
+    };
+
+    if (isQuiet) logger.debug("http_request", logMeta);
+    else logger.info("http_request", logMeta);
   });
 
   next();

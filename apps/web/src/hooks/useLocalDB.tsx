@@ -1,7 +1,14 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { luminaDB } from "../lib/db";
+import {
+  luminaDB,
+  type AnalyticsSummary,
+  type MonthComparison,
+  type SummaryTotals,
+  type TimeFilter,
+  type TransactionQueryOptions,
+} from "../lib/db";
 import { v4 as uuidv4 } from "uuid";
 import { CloudOff, RefreshCw, AlertCircle } from "lucide-react";
 import { syncEngine } from "../lib/syncEngine";
@@ -51,6 +58,236 @@ export function useLiveTransactions() {
   const { items, loading } = useLiveTable("transactions");
   const sorted = [...items].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
   return { transactions: sorted, loading };
+}
+
+/**
+ * Loads dashboard totals from cached monthly rollups + only the latest `recentLimit`
+ * transactions instead of pulling the entire ledger into memory.
+ */
+export function useDashboardStats(recentLimit = 6) {
+  const [stats, setStats] = useState<SummaryTotals>({ balance: 0, income: 0, expense: 0, count: 0 });
+  const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const [totals, recent] = await Promise.all([
+          luminaDB.getSummaryTotals(),
+          luminaDB.getRecentTransactions(recentLimit),
+        ]);
+        if (active) {
+          setStats(totals);
+          setRecentTransactions(recent);
+          setLoading(false);
+        }
+      } catch (e) {
+        console.error("Failed loading dashboard stats:", e);
+        if (active) setLoading(false);
+      }
+    };
+
+    load();
+    const unsubscribe = luminaDB.subscribe(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [recentLimit]);
+
+  return { ...stats, recentTransactions, loading };
+}
+
+/**
+ * Loads only the requested paginated slice of transactions using indexed date ranges,
+ * decrypting only visible rows unless a text search is active.
+ */
+export function usePaginatedTransactions(options: TransactionQueryOptions) {
+  const {
+    type,
+    timeFilter,
+    selectedDate,
+    customStart,
+    customEnd,
+    search,
+    categoryId,
+    paymentMode,
+    syncStatus,
+    sortBy,
+    limit = 15,
+    offset = 0,
+  } = options;
+  const selectedKey = selectedDate ? selectedDate.toISOString().slice(0, 10) : "";
+
+  const [state, setState] = useState({
+    items: [] as any[],
+    totalCount: 0,
+    totalBalance: 0,
+    hasMore: false,
+    loading: true,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await luminaDB.queryTransactions({
+          type,
+          timeFilter,
+          selectedDate: selectedKey ? new Date(selectedKey) : undefined,
+          customStart,
+          customEnd,
+          search,
+          categoryId,
+          paymentMode,
+          syncStatus,
+          sortBy,
+          limit,
+          offset,
+        });
+        if (active) {
+          setState({ ...res, loading: false });
+        }
+      } catch (e) {
+        console.error("Failed querying paginated transactions:", e);
+        if (active) setState((prev) => ({ ...prev, loading: false }));
+      }
+    };
+
+    load();
+    const unsubscribe = luminaDB.subscribe(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [type, timeFilter, selectedKey, customStart, customEnd, search, categoryId, paymentMode, syncStatus, sortBy, limit, offset]);
+
+  return state;
+}
+
+/**
+ * Loads Month-over-Month comparison strictly from 2 cached rollup rows.
+ */
+export function useMonthComparison(categories: any[]) {
+  const [comparison, setComparison] = useState<MonthComparison | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await luminaDB.getMonthComparison(categories);
+        if (active) setComparison(res);
+      } catch (e) {
+        console.error("Failed loading month comparison:", e);
+      }
+    };
+
+    load();
+    const unsubscribe = luminaDB.subscribe(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [categories]);
+
+  return comparison;
+}
+
+/**
+ * Computes analytics from cached monthly rollups (`all`, `month`, `year`) or indexed
+ * narrow date-range queries (`week`, `quarter`, `exact_date`, `custom`).
+ */
+export function useAnalyticsSummary(options: {
+  timeFilter: TimeFilter;
+  selectedDate?: Date;
+  customStart?: string;
+  customEnd?: string;
+  categories: any[];
+}) {
+  const { timeFilter, selectedDate, customStart, customEnd, categories } = options;
+  const selectedKey = selectedDate ? selectedDate.toISOString().slice(0, 10) : "";
+
+  const [summary, setSummary] = useState<AnalyticsSummary>({
+    totalIncome: 0,
+    totalExpense: 0,
+    netSavings: 0,
+    savingsRate: 0,
+    pieData: [],
+    timelineData: [],
+    topLocations: [],
+  });
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await luminaDB.getAnalyticsSummary({
+          timeFilter,
+          selectedDate: selectedKey ? new Date(selectedKey) : undefined,
+          customStart,
+          customEnd,
+          categories,
+        });
+        if (active) {
+          setSummary(res);
+          setLoading(false);
+        }
+      } catch (e) {
+        console.error("Failed loading analytics summary:", e);
+        if (active) setLoading(false);
+      }
+    };
+
+    load();
+    const unsubscribe = luminaDB.subscribe(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [timeFilter, selectedKey, customStart, customEnd, categories]);
+
+  return { summary, loading };
+}
+
+/**
+ * Fetches a single transaction by local id or server_id via index without loading all rows.
+ */
+export function useSingleTransaction(id: string | null) {
+  const [transaction, setTransaction] = useState<any | null>(null);
+  const [loading, setLoading] = useState(Boolean(id));
+
+  useEffect(() => {
+    if (!id) {
+      setTransaction(null);
+      setLoading(false);
+      return;
+    }
+
+    let active = true;
+    const load = async () => {
+      try {
+        const tx = await luminaDB.getTransactionByIdOrServerId(id);
+        if (active) {
+          setTransaction(tx);
+          setLoading(false);
+        }
+      } catch (e) {
+        console.error("Failed fetching single transaction:", e);
+        if (active) setLoading(false);
+      }
+    };
+
+    load();
+    const unsubscribe = luminaDB.subscribe(load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [id]);
+
+  return { transaction, loading };
 }
 
 export async function retryFailedMutation(clientMutationId: string) {

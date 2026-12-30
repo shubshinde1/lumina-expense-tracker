@@ -26,6 +26,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const pathname = usePathname();
   const queryClient = useQueryClient();
   const user = useAuthStore((s) => s.user);
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const authReady = useAuthStore((s) => s.authReady);
+  const bootstrapSession = useAuthStore((s) => s.bootstrapSession);
   const [isMounted, setIsMounted] = useState(false);
   const { extraTitle } = useHeaderStore();
 
@@ -36,27 +39,33 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     setIsMounted(true);
   }, []);
 
+  // Restore short-lived in-memory access token via HttpOnly refresh cookie on mount
+  useEffect(() => {
+    if (!isMounted) return;
+    bootstrapSession().catch(() => {});
+  }, [isMounted, bootstrapSession]);
+
   // Route guard: redirect unauthenticated users before rendering or syncing protected views
   useEffect(() => {
-    if (isMounted && !user) {
+    if (isMounted && authReady && !user) {
       router.replace("/");
     }
-  }, [isMounted, user, router]);
+  }, [isMounted, authReady, user, router]);
 
   // Bootstrap unified local database scope & sync once authenticated
   useEffect(() => {
-    if (!isMounted || !user?._id) return;
+    if (!isMounted || !authReady || !user?._id) return;
     let active = true;
     (async () => {
       await luminaDB.ensureUserScope(user._id);
-      if (active) {
+      if (active && accessToken) {
         syncEngine.sync().catch((err) => console.error("Initial layout sync failed:", err));
       }
     })();
     return () => {
       active = false;
     };
-  }, [isMounted, user?._id]);
+  }, [isMounted, authReady, user?._id, accessToken]);
 
   // Pull-to-refresh state
   const [pullDistance, setPullDistance] = useState(0);
@@ -246,7 +255,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     path.startsWith("/dashboard/edit");
 
   // Do not flash protected dashboard shell before auth resolves
-  if (!isMounted || !user) {
+  if (!isMounted || !authReady || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <Loader2 className="w-7 h-7 text-primary animate-spin" />
